@@ -20,17 +20,81 @@ function oldKills(r){return r.calculation_source==='Historical'&&r.kills_differe
 function metricStatus(r,[key,target,exempt]){if(r.on_roster===false)return 'unknown';if(r[exempt])return 'exempt';if(r[key]==null||r[target]==null)return 'unknown';const n=Number(r[key]),goal=Number(r[target]),epsilon=1e-8;if(n+epsilon>=goal)return 'good';if(key==='gift_percentage'&&r.gift_partial)return 'unknown';return n+epsilon>=.8*goal?'near':'bad';}
 function status(r){if(r.on_roster===false)return ['Additional Players','unknown'];if(r.is_new_member)return ['New Member','exempt'];const s=cfg.map(c=>metricStatus(r,c));if(s.includes('bad'))return ['Failed','bad'];if(s.includes('near'))return ['Near Goal','near'];if(s.includes('unknown'))return ['No Data','unknown'];if(s.every(x=>x==='exempt'))return ['Exempt','exempt'];return ['Passed','good'];}
 const pill=(label,c)=>'<span class="pill '+c+'">'+esc(label)+'</span>';
-function metric(r,c){const cls=metricStatus(r,c);return '<span class="'+cls+'">'+(c[0]==='gift_percentage'&&r.gift_partial&&r.gift_percentage!=null?'≥ ':'')+c[4](r[c[0]])+(cls==='exempt'?' <small>EX</small>':'')+'</span>';}
+function metric(r,c){const cls=metricStatus(r,c);return '<span class="'+cls+'"'+exportValue(r[c[0]],c[0]==='gift_percentage'?'percent':'number')+'>'+(c[0]==='gift_percentage'&&r.gift_partial&&r.gift_percentage!=null?'≥ ':'')+c[4](r[c[0]])+(cls==='exempt'?' <small>EX</small>':'')+'</span>';}
 const empty=(title,desc)=>'<div class="panel empty"><h2>'+esc(title)+'</h2>'+esc(desc)+'</div>';
 function isOwnerSession(){return Boolean(token)&&role==='owner';}
 function hasDashboardAccess(){return Boolean(token)&&['owner','dashboard_admin'].includes(role);}
 const publicPages=['members','kills','hunts','profile'],dashboardPages=['overview','failures','rankings','history'],ownerPages=['admin','exceptions'];
 function canOpenPage(p){return publicPages.includes(p)||p==='signin'||(dashboardPages.includes(p)&&hasDashboardAccess())||(ownerPages.includes(p)&&isOwnerSession());}
+// Keep only the existing, short-lived access token per browser tab. Never store passwords or refresh tokens.
+const SESSION_KEY='pengu-dbz-auth-v1', LOGOUT_KEY='pengu-dbz-logout-v1';
+let sessionRecord=null, expiryTimer=null;
+function logoutMarker(){try{return localStorage.getItem(LOGOUT_KEY)||'';}catch{return '';}}
+function jwtExpiry(value){
+ try{const b=value.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');const exp=Number(JSON.parse(atob(b)).exp)*1000;return Number.isFinite(exp)?exp:0;}catch{return 0;}
+}
+function validSessionRecord(record){
+ return Boolean(record&&typeof record.token==='string'&&record.token.length<20000&&jwtExpiry(record.token)>Date.now()&&record.marker===logoutMarker());
+}
+function clearStoredSession(){
+ sessionRecord=null;if(expiryTimer!==null){clearTimeout(expiryTimer);expiryTimer=null;}
+ try{sessionStorage.removeItem(SESSION_KEY);}catch{}
+}
+function expireBrowserSession(){
+ token=null;role='viewer';clearStoredSession();cache.clear();rows=[];failureRows=[];allTimeRows=[];adminWeeks=[];
+ location.reload();
+}
+function rememberSession(marker=logoutMarker()){
+ const record={token,marker};
+ if(!validSessionRecord(record))return;
+ sessionRecord=record;
+ try{sessionStorage.setItem(SESSION_KEY,JSON.stringify(record));}catch{}
+ if(expiryTimer!==null)clearTimeout(expiryTimer);
+ expiryTimer=setTimeout(expireBrowserSession,Math.max(0,Math.min(2147483647,jwtExpiry(token)-Date.now())));
+}
+async function restoreSession(){
+ let record;try{record=JSON.parse(sessionStorage.getItem(SESSION_KEY)||'null');}catch{}
+ if(!validSessionRecord(record)){clearStoredSession();return;}
+ token=record.token;
+ try{
+  role=await rpc('dbz_get_role_v119',{});
+  if(!hasDashboardAccess()||!validSessionRecord(record))throw Error('Session no longer available.');
+  rememberSession(record.marker);
+ }catch{token=null;role='viewer';clearStoredSession();}
+}
+function openProfileWithSession(event){
+ if(!hasDashboardAccess())return; // Public link retains normal noopener new-tab behavior.
+ event.preventDefault();
+ const hash=event.currentTarget.hash||event.currentTarget.getAttribute('href');
+ if(!routePlayerKey(hash))return;
+ if(!validSessionRecord(sessionRecord)){if(sessionRecord){expireBrowserSession();return;}location.hash=hash;return;}
+ let child;
+ try{
+  // Open a same-origin blank page on the user's click and explicitly copy only this session.
+  // Sever the opener before loading the profile; no token is placed in the URL or localStorage.
+  child=window.open('about:blank','_blank');
+  if(!child)throw Error('New tab blocked.');
+  child.sessionStorage.setItem(SESSION_KEY,JSON.stringify(sessionRecord));
+  child.opener=null;
+  child.location.replace(new URL(hash,location.href).href);
+ }catch{
+  try{child?.close();}catch{}
+  // If the browser disallows the new tab or storage, preserve the current login in this tab.
+  $('profile').close();location.hash=hash;
+ }
+}
+function broadcastSignOut(){
+ try{localStorage.setItem(LOGOUT_KEY,String(Date.now())+'-'+Math.random().toString(36).slice(2));}catch{}
+}
+function checkBrowserSession(){
+ if(sessionRecord&&!validSessionRecord(sessionRecord))expireBrowserSession();
+}
 function updateNavigation(){
  document.querySelectorAll('[data-page]').forEach(a=>{a.hidden=!canOpenPage(a.dataset.page);});
  $('account-link').hidden=hasDashboardAccess();$('account-signout').hidden=!hasDashboardAccess();
  $('account-role').textContent=isOwnerSession()?'Owner':hasDashboardAccess()?'Admin':'';
  $('account-role').hidden=!hasDashboardAccess();
+ $('dashboard-access').textContent='Pengu Dashboard ('+(isOwnerSession()?'Owner':hasDashboardAccess()?'Admin':'Public')+')';
  $('home-link').href=hasDashboardAccess()?'#overview':'#members';
 }
 function validatePrivacy(data,privileged){if(!Array.isArray(data)||data.some(r=>!r.player_key||(!privileged&&r.igg_id!=='**********')))throw Error('Database privacy update v1.4 required. Ask the owner to run DBz-mask-igg-v1.4.sql.');return data;}
@@ -61,7 +125,7 @@ function memberRate(r,type){
  const prefix=type==='kills'?'kill':type==='hunts'?'hunt':'total';
  return rateStats(r[prefix+'_failure_points'],r[prefix+(prefix==='total'?'_evaluated_goals':'_evaluated_weeks')]);
 }
-function rateDisplay(s){return '<span class="'+rateColor(s.rate)+' failure-rate-value">'+pct(s.rate)+'</span>'+(s.rate===null?'':'<br><small class="muted failure-rate-sample">'+num(s.failures)+' / '+num(s.evaluated)+'</small>');}
+function rateDisplay(s){return '<span class="'+rateColor(s.rate)+' failure-rate-value"'+exportValue(s.rate,'percent')+'>'+pct(s.rate)+'</span>'+(s.rate===null?'':'<br><small class="muted failure-rate-sample">'+num(s.failures)+' / '+num(s.evaluated)+'</small>');}
 function weeklyRate(records,type){
  const k=type==='kills'?'kill':'hunt';
  const evaluated=records.filter(r=>r&&r[k+'_evaluated']===true);
@@ -100,8 +164,28 @@ function overview(){
 }
 async function showLeftCount(){const w=weeks.find(x=>x.id===current);if(!w)return;const d=new Date(w.week_end+'T00:00:00Z');d.setUTCDate(d.getUTCDate()-7);const prior=weeks.find(x=>x.week_end===d.toISOString().slice(0,10));if(!prior)return;const p=await getRows(prior.id), currentIds=new Set(rows.filter(r=>r.on_roster!==false).map(r=>r.player_key));const left=p.filter(r=>r.on_roster!==false&&!currentIds.has(r.player_key));if(page==='overview'&&$('left-count'))$('left-count').innerHTML='<p><b>'+left.length+' no longer in Guild List</b> since the previous Guild List.</p>';}
 const cols=[['player_name','Member'],['kills_difference','Kills Difference'],['gift_percentage','Hunts & Purchases'],['status','Status'],['kill_failure_rate','Kill Failure Rate'],['hunt_failure_rate','Hunt Failure Rate'],['total_failure_rate','Failure Rate']];
+// Export only the rendered, role-appropriate weekly table, never the source data.
+function exportValue(value,kind){
+ if(value==null||value===''||!Number.isFinite(Number(value)))return '';
+ return ' data-export-value="'+esc(Number(value))+'" data-export-kind="'+kind+'"';
+}
+function exportHeading(title,type){
+ return '<div class="table-heading"><h2>'+esc(title)+'</h2>'+(hasDashboardAccess()?'<button type="button" class="secondary export-button" data-export-table="'+type+'">Export</button>':'')+'</div>';
+}
+function exportVisibleTable(type){
+ if(!hasDashboardAccess()||page!==type||!['members','kills','hunts'].includes(type))throw Error('Admin access required.');
+ if(type==='members'&&allTimeSelected)throw Error('Choose a reporting week first.');
+ const w=weeks.find(w=>String(w.id)===String(current));
+ const container=$(type==='members'?'member-table':'report-table');
+ const source=container?.querySelector('table');
+ if(!w||!source)throw Error('No weekly table available to export.');
+ const label=type[0].toUpperCase()+type.slice(1);
+ const week=reportingLabel(w).split(' · ')[0].replace(/\s+/g,'');
+ const model=GuildExcel.readTable(source);
+ GuildExcel.download(model,'DBz_'+label+'_'+week+'_'+w.week_end+'.xlsx',label);
+}
 function memberTable(data){return '<div class="table-scroll"><table><thead><tr>'+cols.map(([k,t],i)=>'<th data-sort="'+k+'" '+(k==='status'?'class="center"':i>0?'class="num"':'')+'>'+esc(t)+'</th>').join('')+'</tr></thead><tbody>'+data.map(r=>'<tr><td><button class="player" data-player="'+esc(r.player_key)+'">'+esc(r.player_name)+'</button><br><small class="muted">'+esc(r.membership_status||'Unknown')+'</small></td><td class="num">'+metric(r,cfg[0])+'<br><small class="muted">'+esc(r.calculation_source==='Historical'?'Previous week':r.calculation_source==='Bot'?'Recorded':'No data')+'</small></td><td class="num">'+metric(r,cfg[1])+'</td><td class="center">'+pill(...status(r))+'</td><td class="num">'+rateDisplay(memberRate(r,'kills'))+'</td><td class="num">'+rateDisplay(memberRate(r,'hunts'))+'</td><td class="num">'+rateDisplay(memberRate(r,'total'))+'</td></tr>').join('')+'</tbody></table></div>'+(data.length?'':'<p class="muted">No matching members.</p>');}
-function renderMembers(){return '<div class="panel"><h2>Member performance</h2><div class="filters"><input id="search" placeholder="'+(isOwnerSession()?'Search name or IGG ID':'Search name')+'" aria-label="Search members"><select id="status-filter" aria-label="Filter by status"><option value="">All guild members</option><option value="Additional Players">Additional Players (not on Guild List)</option>'+['Passed','Near Goal','Failed','No Data','New Member','Exempt'].map(s=>'<option>'+s+'</option>').join('')+'</select></div>'+rateLegend()+'<div id="member-table"></div></div>';}
+function renderMembers(){return '<div class="panel">'+exportHeading('Member performance','members')+'<div class="filters"><input id="search" placeholder="'+(isOwnerSession()?'Search name or IGG ID':'Search name')+'" aria-label="Search members"><select id="status-filter" aria-label="Filter by status"><option value="">All guild members</option><option value="Additional Players">Additional Players (not on Guild List)</option>'+['Passed','Near Goal','Failed','No Data','New Member','Exempt'].map(s=>'<option>'+s+'</option>').join('')+'</select></div>'+rateLegend()+'<div id="member-table"></div></div>';}
 function updateMembers(){const search=$('search').value.toLowerCase(),f=$('status-filter').value;let data=rows.filter(r=>(r.player_name.toLowerCase().includes(search)||(isOwnerSession()&&r.igg_id.includes(search)))&&(f?status(r)[0]===f:r.on_roster!==false));data.sort((a,b)=>{let x=sort.key==='status'?status(a)[0]:a[sort.key],y=sort.key==='status'?status(b)[0]:b[sort.key];if(x==null)return y==null?0:1;if(y==null)return -1;return (typeof x==='number'?x-y:String(x).localeCompare(String(y),undefined,{numeric:true}))*(sort.asc?1:-1)});$('member-table').innerHTML=memberTable(data);}
 // The latest published cumulative summary contains every historical roster member.
 function directoryMatches(search){
@@ -124,7 +208,7 @@ async function renderAllMembers(){
  const update=()=>{$('directory-results').innerHTML=directoryResults($('directory-search').value);};
  $('directory-search').oninput=update;update();
 }
-function renderReport(type){return '<div class="panel"><h2>'+(type==='kills'?'Kill statistics':'Hunt & Purchase statistics')+'</h2><p class="muted">Failure Rate = missed goals / evaluated weeks through the selected reporting week. Exemptions and missing data are excluded.</p><div class="filters"><input id="report-search" placeholder="'+(isOwnerSession()?'Search name or IGG ID':'Search name')+'" aria-label="Search report"><select id="report-filter" aria-label="Filter report"><option value="all">All Guild Members</option><option value="below">Below goal this week</option><option value="exempt">Exempt this week</option>'+(type==='hunts'?'<option value="additional">Additional Players</option>':'')+'</select></div><div id="report-table">'+reportTable(type)+'</div></div>';}
+function renderReport(type){return '<div class="panel">'+exportHeading(type==='kills'?'Kill statistics':'Hunt & Purchase statistics',type)+'<p class="muted">Failure Rate = missed goals / evaluated weeks through the selected reporting week. Exemptions and missing data are excluded.</p><div class="filters"><input id="report-search" placeholder="'+(isOwnerSession()?'Search name or IGG ID':'Search name')+'" aria-label="Search report"><select id="report-filter" aria-label="Filter report"><option value="all">All Guild Members</option><option value="below">Below goal this week</option><option value="exempt">Exempt this week</option>'+(type==='hunts'?'<option value="additional">Additional Players</option>':'')+'</select></div><div id="report-table">'+reportTable(type)+'</div></div>';}
 function publicRemark(r,type){if(r.on_roster===false)return 'Additional Player';if(r.is_new_member)return 'New Member';if(r.permanent_exception)return 'Permanent Account · Exempt';if(type==='hunts'&&r.rank_exempt_gift)return 'R3 · Hunt Exempt';if(type==='kills'?r.exempt_kills:r.exempt_gift)return 'Exempt';if(r.membership_status==='Returned')return 'Returned';return '';}
 function reportTable(type,filter='all',search=''){
  const kills=type==='kills', admin=isOwnerSession(), reduced=kills&&!admin;
@@ -164,7 +248,7 @@ async function renderFailures(){
  const update=()=>{const f=$('failure-filter').value,q=$('failure-search').value.toLowerCase(),data=failureRows.filter(r=>r.ever_member&&(f==='all'||r.current_member)&&(f!=='points'||r.total_failure_points>0)&&(!q||r.player_name.toLowerCase().includes(q)||(isOwnerSession()&&r.igg_id.includes(q))));$('failure-table').innerHTML='<div class="table-scroll"><table><thead><tr><th>Name</th><th class="num">Kill Failures</th><th class="num">Kill Failure Rate</th><th class="num">Hunt Failures</th><th class="num">Hunt Failure Rate</th><th class="num">Total Failure Points</th><th>Membership</th></tr></thead><tbody>'+data.map(r=>'<tr><td><button class="player" data-player="'+esc(r.player_key)+'">'+esc(r.player_name)+'</button><br><small class="muted">'+esc(r.igg_id)+'</small></td><td class="num '+(r.kill_failure_points>0?'bad':'good')+'">'+num(r.kill_failure_points)+'</td><td class="num">'+rateDisplay(memberRate(r,'kills'))+'</td><td class="num '+(r.hunt_failure_points>0?'bad':'good')+'">'+num(r.hunt_failure_points)+'</td><td class="num">'+rateDisplay(memberRate(r,'hunts'))+'</td><td class="num '+(r.total_failure_points>0?'bad':'good')+'"><strong>'+num(r.total_failure_points)+'</strong></td><td>'+esc(r.current_member?'Guild Member':'Not in current Guild List')+'</td></tr>').join('')+'</tbody></table></div>'+(data.length?'':'<p class="muted">No matching members.</p>');};$('failure-filter').onchange=update;$('failure-search').oninput=update;update();
 }
 function rankings(){return '<div class="two leaderboards-grid">'+[['kills_difference','Kills Difference',compact],['hunt_points','Hunt points',num],['purchase_points','Purchase points',num]].map(([k,label,fmt])=>'<div class="panel"><h2>'+label+'</h2>'+rows.filter(r=>r.on_roster!==false&&r[k]!=null).sort((a,b)=>b[k]-a[k]).slice(0,10).map((r,i)=>'<div class="split"><span><small class="muted">'+(i+1)+'</small> <button class="player" data-player="'+esc(r.player_key)+'">'+esc(r.player_name)+'</button></span><b>'+fmt(r[k])+'</b></div><div class="bar"><span style="background:var(--accent);width:'+Math.min(100,Math.max(0,100*r[k]/Math.max(1,...rows.map(x=>Number(x[k])||0))))+'%"></span></div>').join('')+'</div>').join('')+'</div>';}
-async function history(){const data=await Promise.all(weeks.slice().reverse().map(async w=>({w,...summary(await getRows(w.id))})));if(page!=='history')return;const max=Math.max(1,...data.map(d=>d.sum));$('view').innerHTML='<div class="panel"><h2>New kills by reporting week</h2><div class="trend">'+data.slice(-16).map(d=>'<div class="trend-item"><strong>'+ (d.known?compact(d.sum):'—')+'</strong><div class="trend-block" style="height:'+(d.known?85*d.sum/max:0)+'%;opacity:'+(d.known?1:.2)+'"></div>'+esc(d.w.week_end)+'</div>').join('')+'</div><p class="muted">Only guild members with valid Bot or Historical comparisons are included. Missing weeks are not interpolated.</p></div><div class="panel"><h2>Historical results</h2><div class="table-scroll"><table><thead><tr><th>Week ending</th><th class="num">New kills</th><th class="num">Comparable</th><th class="num">Passed</th><th class="num">Below goal</th><th class="num">No data</th><th class="num">Exempt</th></tr></thead><tbody>'+data.slice().reverse().map(d=>'<tr><td>'+esc(d.w.week_end)+'</td><td class="num">'+(d.known?compact(d.sum):'—')+'</td><td class="num">'+d.known+'</td><td class="num">'+d.counts.good+'</td><td class="num">'+(d.counts.bad+d.counts.near)+'</td><td class="num">'+d.counts.unknown+'</td><td class="num">'+d.counts.exempt+'</td></tr>').join('')+'</tbody></table></div></div>';}
+async function renderHistory(){const data=await Promise.all(weeks.slice().reverse().map(async w=>({w,...summary(await getRows(w.id))})));if(page!=='history')return;const max=Math.max(1,...data.map(d=>d.sum));$('view').innerHTML='<div class="panel"><h2>New kills by reporting week</h2><div class="trend">'+data.slice(-16).map(d=>'<div class="trend-item"><strong>'+ (d.known?compact(d.sum):'—')+'</strong><div class="trend-block" style="height:'+(d.known?85*d.sum/max:0)+'%;opacity:'+(d.known?1:.2)+'"></div>'+esc(d.w.week_end)+'</div>').join('')+'</div><p class="muted">Only guild members with valid Bot or Historical comparisons are included. Missing weeks are not interpolated.</p></div><div class="panel"><h2>Historical results</h2><div class="table-scroll"><table><thead><tr><th>Week ending</th><th class="num">New kills</th><th class="num">Comparable</th><th class="num">Passed</th><th class="num">Below goal</th><th class="num">No data</th><th class="num">Exempt</th></tr></thead><tbody>'+data.slice().reverse().map(d=>'<tr><td>'+esc(d.w.week_end)+'</td><td class="num">'+(d.known?compact(d.sum):'—')+'</td><td class="num">'+d.known+'</td><td class="num">'+d.counts.good+'</td><td class="num">'+(d.counts.bad+d.counts.near)+'</td><td class="num">'+d.counts.unknown+'</td><td class="num">'+d.counts.exempt+'</td></tr>').join('')+'</tbody></table></div></div>';}
 // Player history: no extra endpoint or identity data is exposed.
 function profileRoute(id){return '#profile/'+encodeURIComponent(String(id));}
 function routePlayerKey(hash){const m=String(hash).match(/^#profile\/([a-zA-Z0-9-]{1,80})$/);return m?m[1]:null;}
@@ -333,11 +417,17 @@ async function profile(id){
   $('profile-body').innerHTML='<p class="muted">IGG ID '+esc(selected?.igg_id||latest?.igg_id||'**********')+'</p>'+'<div class="grid popup-rate-grid">'+rateCard('Kill Failure Rate',profileRates(history).kills,'evaluated weeks')+rateCard('Hunt Failure Rate',profileRates(history).hunts,'evaluated weeks')+'</div>'+profileDataTable(history)+profileKillChart(history,$('profile-body').clientWidth||640);
  }catch(e){$('profile-body').textContent=e.message;}
 }
-async function render(){const profileId=routePlayerKey(location.hash);page=profileId?'profile':location.hash.slice(1)||(hasDashboardAccess()?'overview':'members');
+async function render(){const profileId=routePlayerKey(location.hash);page=profileId?'profile':location.hash.slice(1)||'members';
  if(!canOpenPage(page)||page==='profile'&&!profileId){page=hasDashboardAccess()?'overview':'members';}
  if(page==='signin'&&hasDashboardAccess())page='overview';
- if(location.hash!=='#'+page&&page!=='profile')window.history.replaceState(null,'','#'+page);
- updateNavigation();document.querySelectorAll('[data-page]').forEach(a=>a.classList.toggle('active',a.dataset.page===page));$('page-title').textContent={overview:'Week Overview',signin:'Sign in',profile:'Member Profile',members:'Members',kills:'Kills',hunts:'Hunts',failures:'All Failures',exceptions:'Exceptions',rankings:'Leaderboards',history:'History',admin:'Administration'}[page];const priv=page==='admin'||page==='exceptions'||page==='signin';$('public-content').hidden=priv;$('admin-content').hidden=!priv;syncWeekSelector();$('reporting-toolbar').hidden=page==='history'||page==='profile';$('goal-note').parentElement.hidden=page==='members'&&(allTimeSelected||current==null);if(page==='profile'){await renderMemberPage(profileId);return;}if(page==='signin'){renderSignIn();return;}if(page==='admin'){await renderAdmin();return;}if(page==='exceptions'){await renderExceptions();return;}$('goal-note').textContent=rows.length?compact(rows[0].min_kills)+' kills · '+pct(rows[0].min_gift_pct)+' Hunt + Purchase':'3M kills · 100% Hunt + Purchase';if(page==='members'&&(allTimeSelected||current==null)){await renderAllMembers();return;}if(!weeks.length){$('view').innerHTML=empty('No published statistics yet','Once the first week is published, the dashboard will appear here.');return;}if(page==='failures'){await renderFailures();return;}if(page==='history'){$('view').innerHTML=empty('Loading history','Retrieving reporting weeks…');await history();return;}$('view').innerHTML=page==='overview'?overview():page==='members'?renderMembers():page==='kills'||page==='hunts'?renderReport(page):rankings();if(page==='members'){sort={key:'total_failure_rate',asc:false};$('search').oninput=updateMembers;$('status-filter').onchange=updateMembers;updateMembers();}if(page==='kills'||page==='hunts'){const update=()=>{$('report-table').innerHTML=reportTable(page,$('report-filter').value,$('report-search').value.toLowerCase());};$('report-filter').onchange=update;$('report-search').oninput=update;}if(page==='overview')await showLeftCount();}
+ if(location.hash!=='#'+page&&page!=='profile'){
+  const target='#'+page;
+  try{
+   if(typeof window.history?.replaceState!=='function')throw new Error('History API unavailable');
+   window.history.replaceState(null,'',target);
+  }catch{location.hash=target;}
+ }
+ updateNavigation();document.querySelectorAll('[data-page]').forEach(a=>a.classList.toggle('active',a.dataset.page===page));$('page-title').textContent={overview:'Week Overview',signin:'Sign in',profile:'Member Profile',members:'Members',kills:'Kills',hunts:'Hunts',failures:'All Failures',exceptions:'Exceptions',rankings:'Leaderboards',history:'History',admin:'Administration'}[page];const priv=page==='admin'||page==='exceptions'||page==='signin';$('public-content').hidden=priv;$('admin-content').hidden=!priv;syncWeekSelector();$('reporting-toolbar').hidden=page==='history'||page==='profile';$('goal-note').parentElement.hidden=page==='members'&&(allTimeSelected||current==null);if(page==='profile'){await renderMemberPage(profileId);return;}if(page==='signin'){renderSignIn();return;}if(page==='admin'){await renderAdmin();return;}if(page==='exceptions'){await renderExceptions();return;}$('goal-note').textContent=rows.length?compact(rows[0].min_kills)+' kills · '+pct(rows[0].min_gift_pct)+' Hunt + Purchase':'3M kills · 100% Hunt + Purchase';if(page==='members'&&(allTimeSelected||current==null)){await renderAllMembers();return;}if(!weeks.length){$('view').innerHTML=empty('No published statistics yet','Once the first week is published, the dashboard will appear here.');return;}if(page==='failures'){await renderFailures();return;}if(page==='history'){$('view').innerHTML=empty('Loading history','Retrieving reporting weeks…');await renderHistory();return;}$('view').innerHTML=page==='overview'?overview():page==='members'?renderMembers():page==='kills'||page==='hunts'?renderReport(page):rankings();if(page==='members'){sort={key:'total_failure_rate',asc:false};$('search').oninput=updateMembers;$('status-filter').onchange=updateMembers;updateMembers();}if(page==='kills'||page==='hunts'){const update=()=>{$('report-table').innerHTML=reportTable(page,$('report-filter').value,$('report-search').value.toLowerCase());};$('report-filter').onchange=update;$('report-search').oninput=update;}if(page==='overview')await showLeftCount();}
 function loginForm(){return '<div class="panel" style="max-width:480px"><h2>Sign in</h2><p class="muted">For authorized Admin and Owner accounts. Guild members can browse public pages without signing in.</p><form id="login"><div class="field"><label for="username">Username</label><input id="username" type="text" required autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Username"></div><div class="field"><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required></div><button class="primary">Sign in</button><p class="muted"><small>Owner recovery: you can also sign in with your existing email address.</small></p></form></div>';}
 async function obtainLogin(username,password){
  const identity=username.trim(),emailFallback=identity.includes('@');
@@ -349,7 +439,8 @@ async function obtainLogin(username,password){
  try{
   role=await rpc('dbz_get_role_v119',{});
   if(!hasDashboardAccess()||(emailFallback&&role!=='owner'))throw Error('This account has no administrator access. Use your assigned username.');
- }catch(e){token=null;role='viewer';throw e;}
+  rememberSession();
+ }catch(e){token=null;role='viewer';clearStoredSession();throw e;}
 }
 function renderSignIn(){
  $('admin-view').innerHTML=loginForm();
@@ -361,6 +452,7 @@ function renderSignIn(){
 }
 async function signOutSession(){
  try{if(token)await request('/auth/v1/logout',{method:'POST'});}finally{
+  clearStoredSession();broadcastSignOut();
   token=null;role='viewer';preview=null;replacement=null;rows=[];failureRows=[];allTimeRows=[];adminWeeks=[];cache.clear();
   $('profile').close();$('profile-name').textContent='';$('open-profile-page').hidden=true;$('open-profile-page').removeAttribute('href');
   $('profile-body').textContent='';$('view').innerHTML='';$('admin-view').innerHTML='';
@@ -430,7 +522,7 @@ async function renderAdmin(){
  const logs=await table('import_logs','select=imported_at,guild_file,gift_file,status,imported_members,uploaded_by&order=imported_at.desc&limit=50');$('logs').innerHTML='<div class="table-scroll"><table><thead><tr><th>Date</th><th>Action</th><th>Members</th><th>File</th>'+(owner?'<th>User ID</th>':'')+'</tr></thead><tbody>'+logs.map(l=>'<tr><td>'+esc(l.imported_at?.slice(0,16))+'</td><td>'+esc(l.status)+'</td><td>'+num(l.imported_members)+'</td><td>'+esc(l.guild_file||'—')+'</td>'+(owner?'<td>'+esc(l.uploaded_by||'—')+'</td>':'')+'</tr>').join('')+'</tbody></table></div>';
 }
 let busy=false;async function run(fn){if(busy)return;busy=true;try{await fn()}catch(e){notify(e.message,true)}finally{busy=false}}
-document.addEventListener('click',e=>{const b=e.target.closest('button,th');if(!b)return;if(b.dataset.player)run(()=>profile(b.dataset.player));if(b.dataset.sort&&page==='members'){const key=b.dataset.sort;sort={key,asc:sort.key===key?!sort.asc:true};updateMembers();}
+document.addEventListener('click',e=>{const b=e.target.closest('button,th');if(!b)return;if(b.dataset.exportTable)run(()=>exportVisibleTable(b.dataset.exportTable));if(b.dataset.player)run(()=>profile(b.dataset.player));if(b.dataset.sort&&page==='members'){const key=b.dataset.sort;sort={key,asc:sort.key===key?!sort.asc:true};updateMembers();}
  if(b.dataset.draft)run(async()=>{const r=await getRows(Number(b.dataset.draft),true);$('draft-preview').innerHTML='<h3>Week preview · '+r.length+' members</h3>'+memberTable(r);});
  if(b.dataset.removePreset&&confirm('Remove this permanent account from future suggestions? Existing weekly choices will remain unchanged.'))run(async()=>{await table('permanent_accounts','igg_id=eq.'+b.dataset.removePreset,{method:'DELETE'});await renderExceptions();notify('Permanent account removed from future suggestions.');});
  if(b.dataset.suggestions)run(()=>showSuggestions(b.dataset.suggestions));
@@ -447,8 +539,8 @@ document.addEventListener('click',e=>{const b=e.target.closest('button,th');if(!
  if(b.dataset.restoreEx)run(async()=>{const [id,date]=b.dataset.restoreEx.split(':');await table('exemption_week_skips','exemption_id=eq.'+id+'&week_end=eq.'+date,{method:'DELETE'});await loadPublic();await renderAdmin();notify('Exemption restored for this week.');});
  if(b.dataset.endEx&&confirm('End this exemption from the selected week onward? Earlier weeks will remain unchanged.'))run(async()=>{const [id,date]=b.dataset.endEx.split(':');await table('exemptions','id=eq.'+id,{method:'PATCH',body:{stop_before_week_end:date}});await loadPublic();await renderAdmin();notify('Exemption ended. Earlier weeks retained.');});
 });
-$('account-signout').onclick=()=>run(signOutSession);$('close-profile').onclick=()=>$('profile').close();$('week').onchange=()=>run(async()=>{const value=$('week').value;if(page==='members'&&value==='all'){allTimeSelected=true;await render();return;}if(!value)return;allTimeSelected=false;current=Number(value);rows=await getRows(current);await render();});
+$('account-signout').onclick=()=>run(signOutSession);$('open-profile-page').onclick=openProfileWithSession;$('close-profile').onclick=()=>$('profile').close();$('week').onchange=()=>run(async()=>{const value=$('week').value;if(page==='members'&&value==='all'){allTimeSelected=true;await render();return;}if(!value)return;allTimeSelected=false;current=Number(value);rows=await getRows(current);await render();});
 $('refresh').onclick=()=>run(async()=>{notify('');await loadPublic();await render();});
 function setTheme(t){document.documentElement.dataset.theme=t;$('theme').textContent=t==='dark'?'☀ Light':'☾ Dark';try{localStorage.setItem('dbz-theme',t)}catch{}}
 let saved='dark';try{saved=localStorage.getItem('dbz-theme')||'dark'}catch{}setTheme(saved==='light'?'light':'dark');$('theme').onclick=()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');
-window.addEventListener('hashchange',()=>run(render));run(async()=>{try{await loadPublic()}catch(e){notify('Database connection: '+e.message,true)}await render()});
+window.addEventListener('hashchange',()=>run(render));window.addEventListener('storage',e=>{if(e.key===LOGOUT_KEY)checkBrowserSession();});document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkBrowserSession();});run(async()=>{await restoreSession();try{await loadPublic()}catch(e){notify('Database connection: '+e.message,true)}await render()});
