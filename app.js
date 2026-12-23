@@ -338,14 +338,24 @@ async function render(){const profileId=routePlayerKey(location.hash);page=profi
  if(page==='signin'&&hasDashboardAccess())page='overview';
  if(location.hash!=='#'+page&&page!=='profile')window.history.replaceState(null,'','#'+page);
  updateNavigation();document.querySelectorAll('[data-page]').forEach(a=>a.classList.toggle('active',a.dataset.page===page));$('page-title').textContent={overview:'Week Overview',signin:'Sign in',profile:'Member Profile',members:'Members',kills:'Kills',hunts:'Hunts',failures:'All Failures',exceptions:'Exceptions',rankings:'Leaderboards',history:'History',admin:'Administration'}[page];const priv=page==='admin'||page==='exceptions'||page==='signin';$('public-content').hidden=priv;$('admin-content').hidden=!priv;syncWeekSelector();$('reporting-toolbar').hidden=page==='history'||page==='profile';$('goal-note').parentElement.hidden=page==='members'&&(allTimeSelected||current==null);if(page==='profile'){await renderMemberPage(profileId);return;}if(page==='signin'){renderSignIn();return;}if(page==='admin'){await renderAdmin();return;}if(page==='exceptions'){await renderExceptions();return;}$('goal-note').textContent=rows.length?compact(rows[0].min_kills)+' kills · '+pct(rows[0].min_gift_pct)+' Hunt + Purchase':'3M kills · 100% Hunt + Purchase';if(page==='members'&&(allTimeSelected||current==null)){await renderAllMembers();return;}if(!weeks.length){$('view').innerHTML=empty('No published statistics yet','Once the first week is published, the dashboard will appear here.');return;}if(page==='failures'){await renderFailures();return;}if(page==='history'){$('view').innerHTML=empty('Loading history','Retrieving reporting weeks…');await history();return;}$('view').innerHTML=page==='overview'?overview():page==='members'?renderMembers():page==='kills'||page==='hunts'?renderReport(page):rankings();if(page==='members'){sort={key:'total_failure_rate',asc:false};$('search').oninput=updateMembers;$('status-filter').onchange=updateMembers;updateMembers();}if(page==='kills'||page==='hunts'){const update=()=>{$('report-table').innerHTML=reportTable(page,$('report-filter').value,$('report-search').value.toLowerCase());};$('report-filter').onchange=update;$('report-search').oninput=update;}if(page==='overview')await showLeftCount();}
-function loginForm(){return '<div class="panel" style="max-width:480px"><h2>Sign in</h2><p class="muted">For authorized Admin and Owner accounts. Guild members can browse public pages without signing in.</p><form id="login"><div class="field"><label for="email">Email</label><input id="email" type="email" required autocomplete="username"></div><div class="field"><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required></div><button class="primary">Sign in</button></form></div>';}
+function loginForm(){return '<div class="panel" style="max-width:480px"><h2>Sign in</h2><p class="muted">For authorized Admin and Owner accounts. Guild members can browse public pages without signing in.</p><form id="login"><div class="field"><label for="username">Username</label><input id="username" type="text" required autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Username"></div><div class="field"><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required></div><button class="primary">Sign in</button><p class="muted"><small>Owner recovery: you can also sign in with your existing email address.</small></p></form></div>';}
+async function obtainLogin(username,password){
+ const identity=username.trim(),emailFallback=identity.includes('@');
+ const a=emailFallback?
+  await request('/auth/v1/token?grant_type=password',{method:'POST',auth:false,body:{email:identity,password}}):
+  await request('/functions/v1/dbz-login',{method:'POST',auth:false,body:{username:identity.toLowerCase(),password}});
+ if(!a?.access_token)throw Error('Sign-in failed.');
+ token=a.access_token;
+ try{
+  role=await rpc('dbz_get_role_v119',{});
+  if(!hasDashboardAccess()||(emailFallback&&role!=='owner'))throw Error('This account has no administrator access. Use your assigned username.');
+ }catch(e){token=null;role='viewer';throw e;}
+}
 function renderSignIn(){
  $('admin-view').innerHTML=loginForm();
  $('login').onsubmit=e=>{e.preventDefault();run(async()=>{
-  const a=await request('/auth/v1/token?grant_type=password',{method:'POST',auth:false,body:{email:$('email').value,password:$('password').value}});
-  token=a.access_token;
-  try{role=await rpc('dbz_get_role_v119',{});if(!hasDashboardAccess())throw Error('This account has no administrator access.');}
-  catch(e){token=null;role='viewer';throw e;}
+  const username=$('username').value,password=$('password').value;
+  try{await obtainLogin(username,password);}finally{$('password').value='';}
   failureRows=[];allTimeRows=[];await loadPublic();location.hash='#overview';await render();notify('');
  });};
 }
