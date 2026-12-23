@@ -111,7 +111,7 @@ function syncWeekSelector(){
  $('week').value=all&&(allTimeSelected||current==null)?'all':(current==null?'':String(current));
 }
 async function loadPublic(){
- cache.clear();allTimeRows=[];trendMap.clear();combinedWeeks.clear();renderedSort.clear();
+ cache.clear();allTimeRows=[];resetRateComparisons();renderedSort.clear();
  weeks=await table('weeks','select=id,week_start,week_end,published&published=eq.true&order=week_end.desc',{auth:false});
  if(!weeks.some(w=>w.id===current))current=weeks[0]?.id??null;
  syncWeekSelector();rows=current==null?[]:await getRows(current);
@@ -121,71 +121,82 @@ function rateStats(failures,evaluated){
  const f=validNumber(failures),n=validNumber(evaluated);
  return {failures:f??0,evaluated:n??0,rate:f!==null&&n!==null&&n>0?100*f/n:null};
 }
-// Two disjoint four-published-week windows, as of the selected reporting week.
-let trendMap=new Map(),combinedWeeks=new Map();
-function evaluatedWindow(records){
- let evaluated=0,failures=0,weeks=0;
- for(const r of records){if(!r||r.on_roster===false)continue;let week=false;
-  for(const k of ['kill','hunt'])if(r[k+'_evaluated']===true){evaluated++;failures+=Number(r['weekly_'+k+'_failure'])||0;week=true;}
-  if(week)weeks++;
- }
- return {...rateStats(failures,evaluated),weeks};
+// Compare each displayed cumulative rate with the previous published reporting week.
+let combinedWeeks=new Map(),combinedPriorWeeks=new Map(),comparisonRows=new Map(),comparisonReady=false;
+function resetRateComparisons(){combinedWeeks.clear();combinedPriorWeeks.clear();comparisonRows.clear();comparisonReady=false;}
+function goalCounts(r,k){return {failures:validNumber(r[k+'_failure_points']),evaluated:validNumber(r[k+'_evaluated_weeks'])};}
+function priorGoalCounts(r,k,weekly){
+ const now=goalCounts(r,k);if(now.failures===null||now.evaluated===null)return null;
+ const evaluated=weekly?.on_roster!==false&&weekly?.[k+'_evaluated']===true;
+ const failure=evaluated?Number(weekly['weekly_'+k+'_failure']):0;
+ if((evaluated&&(![0,1].includes(failure)||now.evaluated<1))||failure>now.failures)return null;
+ return {failures:now.failures-failure,evaluated:now.evaluated-(evaluated?1:0)};
 }
-function playerTrend(recent,prior){
- const r=evaluatedWindow(recent),p=evaluatedWindow(prior);
- if(r.weeks<2||p.weeks<2||r.rate===null||p.rate===null)return {key:'unknown',label:'No Data',delta:null};
- const delta=p.rate-r.rate;
- return {key:delta>5?'good':delta< -5?'bad':'unknown',label:delta>5?'Improving':delta< -5?'Declining':'Stable',delta,recent:r.rate,previous:p.rate};
-}
-function trendDisplay(id){
- const t=trendMap.get(id)||{key:'unknown',label:'No Data',delta:null};
- const symbol=t.label==='Improving'?'↗':t.label==='Declining'?'↘':t.label==='Stable'?'→':'—';
- return '<span class="pill '+t.key+'"'+(t.delta===null?'':' title="'+esc('Previous: '+pct(t.previous)+' · Recent: '+pct(t.recent))+'"'+exportValue(t.delta,'number'))+'>'+symbol+' '+esc(t.label)+'</span>';
-}
-async function prepareTrends(targetRows){
- trendMap=new Map();combinedWeeks=new Map();
+async function prepareRateComparisons(targetRows){
+ resetRateComparisons();
  const selected=weeks.find(w=>String(w.id)===String(current));if(!selected)return;
  const eligible=weeks.filter(w=>w.week_end<=selected.week_end).slice().sort((a,b)=>b.week_end.localeCompare(a.week_end));
- const items=new Map(targetRows.map(r=>[r.player_key,{r,records:[],count:0}]));
- try{
-  for(let i=0;i<Math.min(8,eligible.length);i+=4){
-   const data=await Promise.all(eligible.slice(i,Math.min(i+4,8)).map(w=>getRows(w.id)));
-   for(const [j,week] of data.entries()){for(const r of week){const it=items.get(r.player_key);if(!it)continue;it.records.push({index:i+j,r});if(r.on_roster!==false&&(r.kill_evaluated===true||r.hunt_evaluated===true))it.count++;}}
+ comparisonRows=new Map(rows.map(r=>[r.player_key,r]));comparisonReady=eligible.length>1;
+ // Only ambiguous combined samples need history: one evaluated kill and one hunt
+ // could be the same week or two different weeks. Other samples are decided by max(k,h).
+ const pending=new Map();
+ for(const r of targetRows){
+  const k=goalCounts(r,'kill'),h=goalCounts(r,'hunt'),weekly=comparisonRows.get(r.player_key);
+  const pk=priorGoalCounts(r,'kill',weekly),ph=priorGoalCounts(r,'hunt',weekly);
+  const needCurrent=k.evaluated===1&&h.evaluated===1;
+  const needPrior=pk?.evaluated===1&&ph?.evaluated===1;
+  if(needCurrent||needPrior)pending.set(r.player_key,{needCurrent,needPrior,c:0,p:0,ck:false,ch:false,pk:false,ph:false});
+ }
+ function observe(weekRows,isCurrent){
+  for(const r of weekRows){
+   const item=pending.get(r.player_key);if(!item||r.on_roster===false)continue;
+   const k=r.kill_evaluated===true,h=r.hunt_evaluated===true;if(!k&&!h)continue;
+   if(item.needCurrent){item.c++;item.ck||=k;item.ch||=h;combinedWeeks.set(r.player_key,item.c);if(item.ck&&item.ch||item.c>=2)item.needCurrent=false;}
+   if(item.needPrior&&!isCurrent){item.p++;item.pk||=k;item.ph||=h;combinedPriorWeeks.set(r.player_key,item.p);if(item.pk&&item.ph||item.p>=2)item.needPrior=false;}
+   if(!item.needCurrent&&!item.needPrior)pending.delete(r.player_key);
   }
-  for(const [id,it] of items){
-   trendMap.set(id,playerTrend(it.records.filter(x=>x.index<4).map(x=>x.r),it.records.filter(x=>x.index>=4).map(x=>x.r)));
-   combinedWeeks.set(id,it.count);
-  }
-  // Only ambiguous combined samples need older data: 1 kill + 1 hunt can be one or two distinct weeks.
-  const ambiguous=new Map([...items].filter(([id,it])=>Number(it.r.kill_evaluated_weeks)===1&&Number(it.r.hunt_evaluated_weeks)===1&&it.count<2));
-  for(let i=8;i<eligible.length&&ambiguous.size;i+=4){
-   const data=await Promise.all(eligible.slice(i,i+4).map(w=>getRows(w.id)));
-   for(const week of data)for(const r of week){const it=ambiguous.get(r.player_key);if(!it||r.on_roster===false||!(r.kill_evaluated===true||r.hunt_evaluated===true))continue;it.count++;combinedWeeks.set(r.player_key,it.count);if(it.count>=2)ambiguous.delete(r.player_key);}
-  }
- }catch(e){trendMap=new Map();combinedWeeks=new Map();console.warn('Trend data unavailable',e);}
+ }
+ observe(rows,true);
+ try{for(let i=1;i<eligible.length&&pending.size;i+=4){const batch=await Promise.all(eligible.slice(i,i+4).map(w=>getRows(w.id)));for(const data of batch)observe(data,false);}}
+ catch(e){console.warn('Combined evaluated-week comparison incomplete',e);}
 }
 function memberRate(r,type){
  const prefix=type==='kills'?'kill':type==='hunts'?'hunt':'total';
  const out=rateStats(r[prefix+'_failure_points'],r[prefix+(prefix==='total'?'_evaluated_goals':'_evaluated_weeks')]);
  if(type==='total'){const k=validNumber(r.kill_evaluated_weeks)||0,h=validNumber(r.hunt_evaluated_weeks)||0;out.weeks=Math.max(k,h,combinedWeeks.get(r.player_key)||0);}
+ if(!comparisonReady)return out;
+ const weekly=comparisonRows.get(r.player_key);
+ if(type==='total'){
+  const k=priorGoalCounts(r,'kill',weekly),h=priorGoalCounts(r,'hunt',weekly);
+  if(k&&h){out.previous=rateStats(k.failures+h.failures,k.evaluated+h.evaluated);out.previous.weeks=Math.max(k.evaluated,h.evaluated,combinedPriorWeeks.get(r.player_key)||0);}
+ }else{
+  const prior=priorGoalCounts(r,prefix,weekly);if(prior)out.previous=rateStats(prior.failures,prior.evaluated);
+ }
  return out;
 }
-function rateDisplay(s){return '<span class="'+rateColor(s.rate,s.weeks??s.evaluated)+' failure-rate-value"'+exportValue(s.rate,'percent')+'>'+pct(s.rate)+'</span>'+(s.rate===null?'':'<br><small class="muted failure-rate-sample">'+num(s.failures)+' / '+num(s.evaluated)+'</small>'+((s.weeks??s.evaluated)<2?'<br><small class="muted insufficient-data">Insufficient data</small>':''));}
+function rateArrow(s){
+ const p=s.previous;if(!p||s.rate===null||p.rate===null||(s.weeks??s.evaluated)<2||(p.weeks??p.evaluated)<2)return '';
+ const delta=s.rate-p.rate,dir=Math.abs(delta)<1e-10?'stable':delta>0?'up':'down';
+ const msg=(dir==='up'?'Increased':dir==='down'?'Decreased':'Unchanged')+' vs previous reporting week: '+pct(p.rate)+' → '+pct(s.rate);
+ return '<span class="rate-arrow '+dir+'" role="img" aria-label="'+esc(msg)+'" title="'+esc(msg)+'">'+(dir==='up'?'↑':dir==='down'?'↓':'–')+'</span>';
+}
+function rateDisplay(s){return '<span class="'+rateColor(s.rate,s.weeks??s.evaluated)+' failure-rate-value"'+exportValue(s.rate,'percent')+'>'+pct(s.rate)+'</span>'+rateArrow(s)+(s.rate===null?'':'<br><small class="muted failure-rate-sample">'+num(s.failures)+' / '+num(s.evaluated)+'</small>'+((s.weeks??s.evaluated)<2?'<br><small class="muted insufficient-data">Insufficient data</small>':''));}
 function weeklyRate(records,type){
  const k=type==='kills'?'kill':'hunt';
  const evaluated=records.filter(r=>r&&r[k+'_evaluated']===true);
  return rateStats(evaluated.reduce((n,r)=>n+Number(r['weekly_'+k+'_failure']),0),evaluated.length);
 }
 function profileRates(history){
- const ordered=chronological(history),all=ordered.map(x=>x.r),recent=ordered.slice(-4).map(x=>x.r);
- return {kills:weeklyRate(all,'kills'),hunts:weeklyRate(all,'hunts'),recentKills:weeklyRate(recent,'kills'),recentHunts:weeklyRate(recent,'hunts')};
+ const ordered=chronological(history),all=ordered.map(x=>x.r),prior=all.slice(0,-1),recent=all.slice(-4),priorRecent=prior.slice(-4);
+ const compared=(now,before,type)=>({...weeklyRate(now,type),previous:weeklyRate(before,type)});
+ return {kills:compared(all,prior,'kills'),hunts:compared(all,prior,'hunts'),recentKills:compared(recent,priorRecent,'kills'),recentHunts:compared(recent,priorRecent,'hunts')};
 }
 function aggregateRate(roster,type){
  const s=roster.map(r=>memberRate(r,type));
  return rateStats(s.reduce((n,x)=>n+x.failures,0),s.reduce((n,x)=>n+x.evaluated,0));
 }
 function rateCard(label,s,detail){
- return metricCard(label,pct(s.rate),s.rate===null?'No evaluated goals':num(s.failures)+' / '+num(s.evaluated)+' '+detail+((s.weeks??s.evaluated)<2?' · Insufficient data':''),rateColor(s.rate,s.weeks??s.evaluated));
+ return metricCard(label,pct(s.rate)+rateArrow(s),s.rate===null?'No evaluated goals':num(s.failures)+' / '+num(s.evaluated)+' '+detail+((s.weeks??s.evaluated)<2?' · Insufficient data':''),rateColor(s.rate,s.weeks??s.evaluated));
 }
 function rateLegend(){return '<div class="failure-rate-legend"><span class="good">Reliable ≤25%</span><span class="near">Needs improvement &gt;25–50%</span><span class="bad">Unreliable &gt;50%</span><span class="muted">Insufficient data: fewer than 2 evaluated weeks</span><span class="muted">— No evaluated goals</span></div>';}
 function metricCard(label,value,detail,cls=''){return '<div class="metric"><small>'+label+'</small><strong class="'+cls+'">'+value+'</strong><small>'+detail+'</small></div>';}
@@ -231,10 +242,9 @@ function exportVisibleTable(type){
 }
 let memberMode='table',filteredMemberRows=[];
 try{const pref=localStorage.getItem('pengu-member-view');memberMode=pref==='cards'||pref==='table'?pref:(typeof matchMedia==='function'&&matchMedia('(max-width:675px)').matches?'cards':'table');}catch{}
-const memberColumns=[...cols,['trend','Trend']];
+const memberColumns=cols;
 function memberSortValue(r,key){
  if(key==='status')return status(r)[0];
- if(key==='trend')return trendMap.get(r.player_key)?.delta??null;
  if(key==='kill_failure_rate')return memberRate(r,'kills').rate??r[key]??null;
  if(key==='hunt_failure_rate')return memberRate(r,'hunts').rate??r[key]??null;
  if(key==='total_failure_rate')return memberRate(r,'total').rate??r[key]??null;
@@ -246,15 +256,15 @@ function compareValue(x,y,asc){
 }
 function memberTable(data,withTrend=false){
  const columns=withTrend?memberColumns:cols;
- return '<div class="table-scroll'+(withTrend?' sticky-table':'')+'"><table><thead><tr>'+columns.map(([k,t],i)=>'<th data-sort="'+k+'" '+(withTrend?'tabindex="0" aria-sort="'+(sort.key===k?(sort.asc?'ascending':'descending'):'none')+'" ':'')+(k==='status'||k==='trend'?'class="center"':i>0?'class="num"':'')+'>'+esc(t)+'</th>').join('')+'</tr></thead><tbody>'+data.map(r=>'<tr><td><button class="player" data-player="'+esc(r.player_key)+'">'+esc(r.player_name)+'</button><br><small class="muted">'+esc(r.membership_status||'Unknown')+'</small></td><td class="num">'+metric(r,cfg[0])+'<br><small class="muted">'+esc(r.calculation_source==='Historical'?'Previous week':r.calculation_source==='Bot'?'Recorded':'No data')+'</small></td><td class="num">'+metric(r,cfg[1])+'</td><td class="center">'+pill(...status(r))+'</td><td class="num">'+rateDisplay(memberRate(r,'kills'))+'</td><td class="num">'+rateDisplay(memberRate(r,'hunts'))+'</td><td class="num">'+rateDisplay(memberRate(r,'total'))+'</td>'+(withTrend?'<td class="center">'+trendDisplay(r.player_key)+'</td>':'')+'</tr>').join('')+'</tbody></table></div>'+(data.length?'':'<p class="muted">No matching members.</p>');
+ return '<div class="table-scroll'+(withTrend?' sticky-table':'')+'"><table><thead><tr>'+columns.map(([k,t],i)=>'<th data-sort="'+k+'" '+(withTrend?'tabindex="0" aria-sort="'+(sort.key===k?(sort.asc?'ascending':'descending'):'none')+'" ':'')+(k==='status'?'class="center"':i>0?'class="num"':'')+'>'+esc(t)+'</th>').join('')+'</tr></thead><tbody>'+data.map(r=>'<tr><td><button class="player" data-player="'+esc(r.player_key)+'">'+esc(r.player_name)+'</button><br><small class="muted">'+esc(r.membership_status||'Unknown')+'</small></td><td class="num">'+metric(r,cfg[0])+'<br><small class="muted">'+esc(r.calculation_source==='Historical'?'Previous week':r.calculation_source==='Bot'?'Recorded':'No data')+'</small></td><td class="num">'+metric(r,cfg[1])+'</td><td class="center">'+pill(...status(r))+'</td><td class="num">'+rateDisplay(memberRate(r,'kills'))+'</td><td class="num">'+rateDisplay(memberRate(r,'hunts'))+'</td><td class="num">'+rateDisplay(memberRate(r,'total'))+'</td>'+'</tr>').join('')+'</tbody></table></div>'+(data.length?'':'<p class="muted">No matching members.</p>');
 }
 function viewToggle(){return '<div class="view-toggle" aria-label="Member view"><button type="button" data-member-mode="table" aria-pressed="'+(memberMode==='table')+'">Table View</button><button type="button" data-member-mode="cards" aria-pressed="'+(memberMode==='cards')+'">Card View</button></div>';}
 function cardSort(){return '<div class="card-sort" id="card-sort"'+(memberMode==='cards'?'':' hidden')+'><label for="member-sort">Sort by</label><select id="member-sort">'+memberColumns.map(([k,t])=>'<option value="'+k+'"'+(sort.key===k?' selected':'')+'>'+esc(t)+'</option>').join('')+'</select><button type="button" id="member-sort-direction" aria-label="Change sort direction">'+(sort.asc?'↑ Ascending':'↓ Descending')+'</button></div>';}
 function memberCards(data){
  const field=(title,value)=>'<div><small>'+esc(title)+'</small><strong>'+value+'</strong></div>';
- return data.length?'<div class="member-card-grid">'+data.map(r=>'<article class="member-card"><div class="member-card-heading"><button class="player" data-player="'+esc(r.player_key)+'">'+esc(r.player_name)+'</button>'+pill(...status(r))+'</div><p class="muted member-card-note">'+esc(r.membership_status||'Unknown')+'</p><div class="member-card-stats">'+field('Kills Difference',metric(r,cfg[0]))+field('Hunts & Purchases',metric(r,cfg[1]))+field('Kill Failure Rate',rateDisplay(memberRate(r,'kills')))+field('Hunt Failure Rate',rateDisplay(memberRate(r,'hunts')))+field('Failure Rate',rateDisplay(memberRate(r,'total')))+field('Trend',trendDisplay(r.player_key))+'</div><button class="member-card-profile" data-player="'+esc(r.player_key)+'">View Member Profile ↗</button></article>').join('')+'</div>':'<p class="muted">No matching members.</p>';
+ return data.length?'<div class="member-card-grid">'+data.map(r=>'<article class="member-card"><div class="member-card-heading"><button class="player" data-player="'+esc(r.player_key)+'">'+esc(r.player_name)+'</button>'+pill(...status(r))+'</div><p class="muted member-card-note">'+esc(r.membership_status||'Unknown')+'</p><div class="member-card-stats">'+field('Kills Difference',metric(r,cfg[0]))+field('Hunts & Purchases',metric(r,cfg[1]))+field('Kill Failure Rate',rateDisplay(memberRate(r,'kills')))+field('Hunt Failure Rate',rateDisplay(memberRate(r,'hunts')))+field('Failure Rate',rateDisplay(memberRate(r,'total')))+'</div><button class="member-card-profile" data-player="'+esc(r.player_key)+'">View Member Profile ↗</button></article>').join('')+'</div>':'<p class="muted">No matching members.</p>';
 }
-function renderMembers(){return '<div class="panel">'+exportHeading('Member performance','members')+'<div class="filters"><input id="search" placeholder="'+(isOwnerSession()?'Search name or IGG ID':'Search name')+'" aria-label="Search members"><select id="status-filter" aria-label="Filter by status"><option value="">All guild members</option><option value="Additional Players">Additional Players (not on Guild List)</option>'+['Passed','Near Goal','Failed','No Data','New Member','Exempt'].map(s=>'<option>'+s+'</option>').join('')+'</select></div>'+viewToggle()+cardSort()+rateLegend()+'<p class="muted trend-caption">Trend compares the last four published weeks with the previous four; at least two evaluated weeks per period. Changes of 5 percentage points or less are stable.</p><div id="member-table"></div></div>';}
+function renderMembers(){return '<div class="panel">'+exportHeading('Member performance','members')+'<div class="filters"><input id="search" placeholder="'+(isOwnerSession()?'Search name or IGG ID':'Search name')+'" aria-label="Search members"><select id="status-filter" aria-label="Filter by status"><option value="">All guild members</option><option value="Additional Players">Additional Players (not on Guild List)</option>'+['Passed','Near Goal','Failed','No Data','New Member','Exempt'].map(s=>'<option>'+s+'</option>').join('')+'</select></div>'+viewToggle()+cardSort()+rateLegend()+'<div id="member-table"></div></div>';}
 function updateMembers(){const search=$('search').value.toLowerCase(),f=$('status-filter').value;let data=rows.filter(r=>(r.player_name.toLowerCase().includes(search)||(isOwnerSession()&&r.igg_id.includes(search)))&&(f?status(r)[0]===f:r.on_roster!==false));data.sort((a,b)=>compareValue(memberSortValue(a,sort.key),memberSortValue(b,sort.key),sort.asc));filteredMemberRows=data;$('member-table').innerHTML=memberMode==='cards'?memberCards(data):memberTable(data,true);}
 function setMemberMode(mode){
  if(page!=='members'||!['table','cards'].includes(mode))return;
@@ -355,9 +365,9 @@ async function renderFailures(){
  $('view').innerHTML=empty('Loading Failure Points','Calculating the cumulative totals…');
  const privileged=isOwnerSession();failureRows=validatePrivacy(await rpc('dbz_failure_summary_v13',{p_id:current},true),privileged);
  if(page!=='failures')return;
- await prepareTrends(failureRows);if(requestedRoute!==null&&location.hash!==requestedRoute){setTimeout(()=>run(render),0);return;}if(page!=='failures')return;
- $('view').innerHTML='<div class="panel"><h2>All Failures</h2><p class="muted">Failure Points are cumulative; rates divide them by evaluated weeks through the selected reporting week. Exemptions and missing data are excluded.</p><div class="filters"><input id="failure-search" placeholder="'+(isOwnerSession()?'Search name or IGG ID':'Search name')+'"><select id="failure-filter"><option value="current">Current Guild Members</option><option value="all">All historical Guild Members</option><option value="points">Current members with failures</option></select></div>'+rateLegend()+'<p class="muted trend-caption">Trend compares the last four published weeks with the previous four; at least two evaluated weeks per period. Changes of 5 percentage points or less are stable.</p><div id="failure-table"></div></div>';
- const update=()=>{const f=$('failure-filter').value,q=$('failure-search').value.toLowerCase(),data=failureRows.filter(r=>r.ever_member&&(f==='all'||r.current_member)&&(f!=='points'||r.total_failure_points>0)&&(!q||r.player_name.toLowerCase().includes(q)||(isOwnerSession()&&r.igg_id.includes(q))));$('failure-table').innerHTML='<div class="table-scroll"><table><thead><tr><th>Name</th><th class="num">Kill Failures</th><th class="num">Kill Failure Rate</th><th class="num">Hunt Failures</th><th class="num">Hunt Failure Rate</th><th class="num">Total Failure Points</th><th>Membership</th><th>Trend</th></tr></thead><tbody>'+data.map(r=>'<tr><td><button class="player" data-player="'+esc(r.player_key)+'">'+esc(r.player_name)+'</button><br><small class="muted">'+esc(r.igg_id)+'</small></td><td class="num '+(r.kill_failure_points>0?'bad':'good')+'">'+num(r.kill_failure_points)+'</td><td class="num">'+rateDisplay(memberRate(r,'kills'))+'</td><td class="num '+(r.hunt_failure_points>0?'bad':'good')+'">'+num(r.hunt_failure_points)+'</td><td class="num">'+rateDisplay(memberRate(r,'hunts'))+'</td><td class="num '+(r.total_failure_points>0?'bad':'good')+'"><strong>'+num(r.total_failure_points)+'</strong></td><td>'+esc(r.current_member?'Guild Member':'Not in current Guild List')+'</td><td>'+trendDisplay(r.player_key)+'</td></tr>').join('')+'</tbody></table></div>'+(data.length?'':'<p class="muted">No matching members.</p>');enableSortTables($('failure-table'),'failures');};$('failure-filter').onchange=update;$('failure-search').oninput=update;update();
+ await prepareRateComparisons(failureRows);if(requestedRoute!==null&&location.hash!==requestedRoute){setTimeout(()=>run(render),0);return;}if(page!=='failures')return;
+ $('view').innerHTML='<div class="panel"><h2>All Failures</h2><p class="muted">Failure Points are cumulative; rates divide them by evaluated weeks through the selected reporting week. Exemptions and missing data are excluded.</p><div class="filters"><input id="failure-search" placeholder="'+(isOwnerSession()?'Search name or IGG ID':'Search name')+'"><select id="failure-filter"><option value="current">Current Guild Members</option><option value="all">All historical Guild Members</option><option value="points">Current members with failures</option></select></div>'+rateLegend()+'<div id="failure-table"></div></div>';
+ const update=()=>{const f=$('failure-filter').value,q=$('failure-search').value.toLowerCase(),data=failureRows.filter(r=>r.ever_member&&(f==='all'||r.current_member)&&(f!=='points'||r.total_failure_points>0)&&(!q||r.player_name.toLowerCase().includes(q)||(isOwnerSession()&&r.igg_id.includes(q))));$('failure-table').innerHTML='<div class="table-scroll"><table><thead><tr><th>Name</th><th class="num">Kill Failures</th><th class="num">Kill Failure Rate</th><th class="num">Hunt Failures</th><th class="num">Hunt Failure Rate</th><th class="num">Total Failure Points</th><th>Membership</th></tr></thead><tbody>'+data.map(r=>'<tr><td><button class="player" data-player="'+esc(r.player_key)+'">'+esc(r.player_name)+'</button><br><small class="muted">'+esc(r.igg_id)+'</small></td><td class="num '+(r.kill_failure_points>0?'bad':'good')+'">'+num(r.kill_failure_points)+'</td><td class="num">'+rateDisplay(memberRate(r,'kills'))+'</td><td class="num '+(r.hunt_failure_points>0?'bad':'good')+'">'+num(r.hunt_failure_points)+'</td><td class="num">'+rateDisplay(memberRate(r,'hunts'))+'</td><td class="num '+(r.total_failure_points>0?'bad':'good')+'"><strong>'+num(r.total_failure_points)+'</strong></td><td>'+esc(r.current_member?'Guild Member':'Not in current Guild List')+'</td></tr>').join('')+'</tbody></table></div>'+(data.length?'':'<p class="muted">No matching members.</p>');enableSortTables($('failure-table'),'failures');};$('failure-filter').onchange=update;$('failure-search').oninput=update;update();
 }
 function rankings(){return '<div class="two leaderboards-grid">'+[['kills_difference','Kills Difference',compact],['hunt_points','Hunt points',num],['purchase_points','Purchase points',num]].map(([k,label,fmt])=>'<div class="panel"><h2>'+label+'</h2>'+rows.filter(r=>r.on_roster!==false&&r[k]!=null).sort((a,b)=>b[k]-a[k]).slice(0,10).map((r,i)=>'<div class="split"><span><small class="muted">'+(i+1)+'</small> <button class="player" data-player="'+esc(r.player_key)+'">'+esc(r.player_name)+'</button></span><b>'+fmt(r[k])+'</b></div><div class="bar"><span style="background:var(--accent);width:'+Math.min(100,Math.max(0,100*r[k]/Math.max(1,...rows.map(x=>Number(x[k])||0))))+'%"></span></div>').join('')+'</div>').join('')+'</div>';}
 function guildCompliance(records,type){
@@ -505,7 +515,6 @@ function historyTables(history){
 }
 async function renderMemberPage(id){
  const route=location.hash;
- allTimeSelected=true;
  $('view').innerHTML=empty('Loading Member Profile','Retrieving published history…');
  const history=await loadPlayerHistory(id);
  // Navigation requests made while loading are handled once the current render exits.
@@ -535,9 +544,16 @@ async function profile(id){
   $('profile-body').innerHTML='<p class="muted">IGG ID '+esc(selected?.igg_id||latest?.igg_id||'**********')+'</p>'+'<div class="grid popup-rate-grid">'+rateCard('Kill Failure Rate',profileRates(history).kills,'evaluated weeks')+rateCard('Hunt Failure Rate',profileRates(history).hunts,'evaluated weeks')+'</div>'+profileDataTable(history)+profileKillChart(history,$('profile-body').clientWidth||640);enableSortTables($('profile-body'),'popup-profile');
  }catch(e){$('profile-body').textContent=e.message;}
 }
-async function render(){const profileId=routePlayerKey(location.hash);page=profileId?'profile':location.hash.slice(1)||'members';
+async function render(){const previousPage=page,profileId=routePlayerKey(location.hash);page=profileId?'profile':location.hash.slice(1)||'members';
  if(!canOpenPage(page)||page==='profile'&&!profileId){page=hasDashboardAccess()?'overview':'members';}
  if(page==='signin'&&hasDashboardAccess())page='overview';
+ // Entering Members always starts with the latest published week. A manual selection
+ // remains intact while working on that page, including All Members (All Time).
+ if(page==='members'&&previousPage!=='members'){
+  allTimeSelected=false;
+  const latest=weeks[0]?.id??null;
+  if(current!==latest){current=latest;resetRateComparisons();rows=current==null?[]:await getRows(current);}
+ }
  if(location.hash!=='#'+page&&page!=='profile'){
   const target='#'+page;
   try{
@@ -545,7 +561,7 @@ async function render(){const profileId=routePlayerKey(location.hash);page=profi
    window.history.replaceState(null,'',target);
   }catch{location.hash=target;}
  }
- updateNavigation();document.querySelectorAll('[data-page]').forEach(a=>a.classList.toggle('active',a.dataset.page===page));$('page-title').textContent={overview:'Week Overview',signin:'Sign in',profile:'Member Profile',members:'Members',kills:'Kills',hunts:'Hunts',failures:'All Failures',exceptions:'Exceptions',rankings:'Leaderboards',history:'History',admin:'Administration'}[page];const priv=page==='admin'||page==='exceptions'||page==='signin';$('public-content').hidden=priv;$('admin-content').hidden=!priv;syncWeekSelector();$('reporting-toolbar').hidden=page==='history'||page==='profile';$('goal-note').parentElement.hidden=page==='members'&&(allTimeSelected||current==null);if(page==='profile'){await renderMemberPage(profileId);enableSortTables($('view'),'profile');return;}if(page==='signin'){renderSignIn();return;}if(page==='admin'){await renderAdmin();return;}if(page==='exceptions'){await renderExceptions();return;}$('goal-note').textContent=rows.length?compact(rows[0].min_kills)+' kills · '+pct(rows[0].min_gift_pct)+' Hunt + Purchase':'3M kills · 100% Hunt + Purchase';if(page==='members'&&(allTimeSelected||current==null)){await renderAllMembers();return;}if(!weeks.length){$('view').innerHTML=empty('No published statistics yet','Once the first week is published, the dashboard will appear here.');return;}if(page==='failures'){await renderFailures();return;}if(page==='history'){$('view').innerHTML=empty('Loading history','Retrieving reporting weeks…');await renderHistory();enableSortTables($('view'),'history');return;}const requestedRoute=location.hash;if(page==='overview'&&rows.some(r=>Number(r.kill_evaluated_weeks)===1&&Number(r.hunt_evaluated_weeks)===1))await prepareTrends(rows);if(page==='members'){$('view').innerHTML=empty('Loading member performance','Retrieving reporting history…');await prepareTrends(rows);sort={key:'total_failure_rate',asc:false};} if(location.hash!==requestedRoute){setTimeout(()=>run(render),0);return;} $('view').innerHTML=page==='overview'?overview():page==='members'?renderMembers():page==='kills'||page==='hunts'?renderReport(page):rankings();if(page==='members'){$('search').oninput=updateMembers;$('status-filter').onchange=updateMembers;$('member-sort').onchange=()=>{sort={key:$('member-sort').value,asc:sort.asc};updateMembers();};$('member-sort-direction').onclick=()=>{sort.asc=!sort.asc;$('member-sort-direction').textContent=sort.asc?'↑ Ascending':'↓ Descending';updateMembers();};updateMembers();}if(page==='kills'||page==='hunts'){const update=()=>{$('report-table').innerHTML=reportTable(page,$('report-filter').value,$('report-search').value.toLowerCase());enableSortTables($('report-table'),page,page==='kills'?'Kills Difference':'Total Percentage');};$('report-filter').onchange=update;$('report-search').oninput=update;update();}if(page==='overview'){enableSortTables($('view'),'overview');await showLeftCount();}}
+ updateNavigation();document.querySelectorAll('[data-page]').forEach(a=>a.classList.toggle('active',a.dataset.page===page));$('page-title').textContent={overview:'Week Overview',signin:'Sign in',profile:'Member Profile',members:'Members',kills:'Kills',hunts:'Hunts',failures:'All Failures',exceptions:'Exceptions',rankings:'Leaderboards',history:'History',admin:'Administration'}[page];const priv=page==='admin'||page==='exceptions'||page==='signin';$('public-content').hidden=priv;$('admin-content').hidden=!priv;syncWeekSelector();$('reporting-toolbar').hidden=page==='history'||page==='profile';$('goal-note').parentElement.hidden=page==='members'&&(allTimeSelected||current==null);if(page==='profile'){await renderMemberPage(profileId);enableSortTables($('view'),'profile');return;}if(page==='signin'){renderSignIn();return;}if(page==='admin'){await renderAdmin();return;}if(page==='exceptions'){await renderExceptions();return;}$('goal-note').textContent=rows.length?compact(rows[0].min_kills)+' kills · '+pct(rows[0].min_gift_pct)+' Hunt + Purchase':'3M kills · 100% Hunt + Purchase';if(page==='members'&&(allTimeSelected||current==null)){await renderAllMembers();return;}if(!weeks.length){$('view').innerHTML=empty('No published statistics yet','Once the first week is published, the dashboard will appear here.');return;}if(page==='failures'){await renderFailures();return;}if(page==='history'){$('view').innerHTML=empty('Loading history','Retrieving reporting weeks…');await renderHistory();enableSortTables($('view'),'history');return;}const requestedRoute=location.hash;if(['overview','members','kills','hunts'].includes(page)){await prepareRateComparisons(rows);}if(page==='members')sort={key:'total_failure_rate',asc:false}; if(location.hash!==requestedRoute){setTimeout(()=>run(render),0);return;} $('view').innerHTML=page==='overview'?overview():page==='members'?renderMembers():page==='kills'||page==='hunts'?renderReport(page):rankings();if(page==='members'){$('search').oninput=updateMembers;$('status-filter').onchange=updateMembers;$('member-sort').onchange=()=>{sort={key:$('member-sort').value,asc:sort.asc};updateMembers();};$('member-sort-direction').onclick=()=>{sort.asc=!sort.asc;$('member-sort-direction').textContent=sort.asc?'↑ Ascending':'↓ Descending';updateMembers();};updateMembers();}if(page==='kills'||page==='hunts'){const update=()=>{$('report-table').innerHTML=reportTable(page,$('report-filter').value,$('report-search').value.toLowerCase());enableSortTables($('report-table'),page,page==='kills'?'Kills Difference':'Total Percentage');};$('report-filter').onchange=update;$('report-search').oninput=update;update();}if(page==='overview'){enableSortTables($('view'),'overview');await showLeftCount();}}
 function loginForm(){return '<div class="panel" style="max-width:480px"><h2>Sign in</h2><p class="muted">For authorized Admin and Owner accounts. Guild members can browse public pages without signing in.</p><form id="login"><div class="field"><label for="username">Username</label><input id="username" type="text" required autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Username"></div><div class="field"><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required></div><button class="primary">Sign in</button><p class="muted"><small>Owner recovery: you can also sign in with your existing email address.</small></p></form></div>';}
 async function obtainLogin(username,password){
  const identity=username.trim(),emailFallback=identity.includes('@');
@@ -658,7 +674,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('button,th');if(!
  if(b.dataset.endEx&&confirm('End this exemption from the selected week onward? Earlier weeks will remain unchanged.'))run(async()=>{const [id,date]=b.dataset.endEx.split(':');await table('exemptions','id=eq.'+id,{method:'PATCH',body:{stop_before_week_end:date}});await loadPublic();await renderAdmin();notify('Exemption ended. Earlier weeks retained.');});
 });
 document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('th[data-ui-sort],th[data-sort][tabindex]')){e.preventDefault();e.target.click();}});
-$('account-signout').onclick=()=>run(signOutSession);$('open-profile-page').onclick=openProfileWithSession;$('close-profile').onclick=()=>$('profile').close();$('week').onchange=()=>run(async()=>{const value=$('week').value;if(page==='members'&&value==='all'){allTimeSelected=true;await render();return;}if(!value)return;allTimeSelected=false;current=Number(value);trendMap.clear();combinedWeeks.clear();rows=await getRows(current);await render();});
+$('account-signout').onclick=()=>run(signOutSession);$('open-profile-page').onclick=openProfileWithSession;$('close-profile').onclick=()=>$('profile').close();$('week').onchange=()=>run(async()=>{const value=$('week').value;if(page==='members'&&value==='all'){allTimeSelected=true;await render();return;}if(!value)return;allTimeSelected=false;current=Number(value);resetRateComparisons();rows=await getRows(current);await render();});
 $('refresh').onclick=()=>run(async()=>{notify('');await loadPublic();await render();});
 function setTheme(t){document.documentElement.dataset.theme=t;$('theme').textContent=t==='dark'?'☀ Light':'☾ Dark';try{localStorage.setItem('dbz-theme',t)}catch{}}
 let saved='dark';try{saved=localStorage.getItem('dbz-theme')||'dark'}catch{}setTheme(saved==='light'?'light':'dark');$('theme').onclick=()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');
