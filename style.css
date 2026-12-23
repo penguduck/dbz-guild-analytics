@@ -289,3 +289,24 @@ th[aria-sort=descending]::after{content:" ↓";color:var(--accent);font-weight:8
  .sidebar-actions > a .sidebar-action-icon,.sidebar-actions > #account-signout .sidebar-action-icon{display:inline-block;flex:0 0 auto;font-size:21px}
  .sidebar-actions .account-action-label{display:none}
 }
+
+/* Smaller public cards and directly labelled results; theme tokens preserve contrast. */
+.simple-goal-track{height:6px;border-radius:99px;background:var(--line);overflow:hidden;margin-top:8px}
+.simple-goal-track>span{display:block;height:100%;border-radius:inherit;background:var(--muted)}
+.simple-goal-track>span.good{background:var(--green)}
+.simple-goal-track>span.near{background:var(--yellow)}
+.simple-goal-track>span.bad{background:var(--red)}
+.simple-goal-track>span.exempt{background:var(--blue)}
+.simple-goal-track>span.unknown{background:var(--muted)}
+.simple-failure-cell{width:auto;min-width:72px;height:auto;min-height:26px;padding:5px 8px;white-space:nowrap;font-size:12px}
+.simple-profile-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+.simple-details>summary{cursor:pointer;font-size:16px;font-weight:700;color:var(--text);padding:3px 0}
+.simple-details[open]>summary{margin-bottom:14px}
+.simple-details>.profile-detail-grid{margin:0}
+.simple-details>.profile-detail-grid>.panel{margin:0}
+@media(max-width:675px){
+ .simple-profile-summary .metric{padding:10px 12px}
+ .simple-profile-summary .metric strong{font-size:19px}
+ .simple-failure-cell{min-width:66px;font-size:11px;padding:5px 6px}
+}
+.simple-rate-note{display:block;font-size:10px;font-weight:400;line-height:1.2}
