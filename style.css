@@ -252,3 +252,25 @@ th[aria-sort=descending]::after{content:" ↓";color:var(--accent);font-weight:8
 .rate-arrow.down{color:var(--green)}
 .rate-arrow.up{color:var(--red)}
 .rate-arrow.stable{color:var(--muted)}
+
+/* Dashboard controls belong to the navigation, directly above the version footer. */
+.sidebar{overflow-y:auto}
+.sidebar .brand,.sidebar nav,.sidebar-bottom{flex-shrink:0}
+.sidebar-bottom{margin-top:auto;padding-top:18px;display:grid;gap:14px}
+.sidebar-bottom .sidebar-foot{margin-top:0}
+.sidebar-actions{display:grid;grid-template-columns:1fr;gap:6px;min-width:0}
+.sidebar-actions > a,.sidebar-actions > button{display:flex;align-items:center;justify-content:flex-start;gap:10px;width:100%;min-height:40px;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--text);font-size:13px;font-weight:650;text-align:left}
+.sidebar-actions > a{color:var(--accent)}
+.sidebar-actions > a:hover,.sidebar-actions > button:hover{border-color:var(--accent);color:var(--accent)}
+.sidebar-action-icon{flex:0 0 18px;font-size:19px;line-height:1;text-align:center}
+.sidebar-actions #account-role{display:none}
+@media (max-width:675px){
+ .sidebar{overflow:visible}
+ .sidebar-bottom{padding-top:8px;margin-top:0;gap:0}
+ .sidebar-actions{display:flex;justify-content:flex-end;align-items:center;gap:7px;flex-wrap:nowrap}
+ .sidebar-actions #account-role{display:inline-block;margin-right:auto}
+ .sidebar-actions > a,.sidebar-actions > #account-signout{width:auto;margin-right:auto;min-height:44px;padding:8px 12px;white-space:nowrap}
+ .sidebar-actions > #theme,.sidebar-actions > #refresh{width:44px;min-width:44px;height:44px;min-height:44px;padding:0;justify-content:center;flex:0 0 44px}
+ .sidebar-actions .nav-action-label{display:none}
+ .sidebar-actions > #theme .sidebar-action-icon,.sidebar-actions > #refresh .sidebar-action-icon{flex:0 0 auto;font-size:21px}
+}
