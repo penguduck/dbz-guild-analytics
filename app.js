@@ -430,11 +430,21 @@ function reportTable(type,filter='all',search=''){
  const headerClass=(label,cls)=>label==='Failure Rate'||label==='Status'||label==='Level 1'?'center':cls==='num'?'num':'';
  return '<div class="table-scroll"><table class="report-table '+(reduced?'report-simple':kills?'report-full':'report-hunts')+'"><thead><tr>'+columns.map(([label,,cls])=>'<th scope="col"'+(headerClass(label,cls)?' class="'+headerClass(label,cls)+'"':'')+'>'+esc(label)+'</th>').join('')+'</tr></thead><tbody>'+data.map(r=>'<tr>'+columns.map(([,value,cls])=>'<td'+(cls?' class="'+(typeof cls==='function'?cls(r):cls)+'"':'')+'>'+value(r)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'+(data.length?'':'<p class="muted">No matching members.</p>');
 }
+function goalReliability(r,type){
+ const v=memberRate(r,type);
+ return v.rate===null||v.evaluated<2?'insufficient':v.rate<=25?'reliable':v.rate<=50?'improvement':'unreliable';
+}
 function reliability(r){
- const k=memberRate(r,'kills'),h=memberRate(r,'hunts'),known=[k,h].filter(x=>x.rate!==null&&x.evaluated>=2);
- if(known.some(x=>x.rate>50))return 'unreliable';
- if(known.some(x=>x.rate>25))return 'improvement';
- return known.length===2?'reliable':'insufficient';
+ const levels=['kills','hunts'].map(type=>goalReliability(r,type));
+ return levels.includes('unreliable')?'unreliable':levels.includes('improvement')?'improvement':levels.every(x=>x==='reliable')?'reliable':'insufficient';
+}
+function filteredFailureRows(source,level,goals,search='',owner=false){
+ const q=search.trim().toLowerCase();
+ const selected=['kills','hunts'].filter(type=>goals.has(type));
+ const active=selected.length?selected:['kills'];
+ const matching=source.filter(r=>r.ever_member&&r.current_member&&(!level||active.some(type=>goalReliability(r,type)===level))&&(!q||String(r.player_name||'').toLowerCase().includes(q)||(owner&&String(r.igg_id||'').includes(q))));
+ const order=active.includes('kills')?['kills','hunts']:['hunts','kills'];
+ return matching.sort((a,b)=>compareValue(memberRate(a,order[0]).rate,memberRate(b,order[0]).rate,false)||compareValue(memberRate(a,order[1]).rate,memberRate(b,order[1]).rate,false)||String(a.player_name||'').localeCompare(String(b.player_name||'')));
 }
 async function renderFailures(){
  const requestedRoute=typeof location!=='undefined'?location.hash:null;
@@ -443,8 +453,26 @@ async function renderFailures(){
  const privileged=isOwnerSession();failureRows=validatePrivacy(await rpc('dbz_failure_summary_v13',{p_id:current},true),privileged);
  if(page!=='failures')return;
  await prepareRateComparisons(failureRows);if(requestedRoute!==null&&location.hash!==requestedRoute){setTimeout(()=>run(render),0);return;}if(page!=='failures')return;
- $('view').innerHTML='<div class="panel"><h2>Failures</h2><div class="filters"><input id="failure-search" placeholder="'+(isOwnerSession()?'Search name or IGG ID':'Search name')+'"><select id="failure-filter"><option value="current">Current Guild Members</option><option value="all">All historical Guild Members</option><option value="points">Current members with failures</option></select><select id="reliability-filter" aria-label="Reliability"><option value="">All reliability levels</option><option value="reliable">Reliable</option><option value="improvement">Needs improvement</option><option value="unreliable">Unreliable</option><option value="insufficient">Insufficient data</option></select></div>'+rateLegend()+'<div id="failure-table"></div></div>';
- const update=()=>{const f=$('failure-filter').value,q=$('failure-search').value.toLowerCase(),level=$('reliability-filter').value,data=failureRows.filter(r=>(!level||reliability(r)===level)&&r.ever_member&&(f==='all'||r.current_member)&&(f!=='points'||(r.kill_failure_points>0||r.hunt_failure_points>0))&&(!q||r.player_name.toLowerCase().includes(q)||(isOwnerSession()&&r.igg_id.includes(q))));data.sort((a,b)=>compareValue(memberRate(a,'kills').rate,memberRate(b,'kills').rate,false)||compareValue(memberRate(a,'hunts').rate,memberRate(b,'hunts').rate,false));$('failure-table').innerHTML='<div class="table-scroll"><table><thead><tr><th>Name</th><th class="num">Kill Failures</th><th class="num">Kill Failure Rate</th><th class="num">Hunt Failures</th><th class="num">Hunt Failure Rate</th><th>Membership</th></tr></thead><tbody>'+data.map(r=>'<tr><td><button class="player" data-player="'+esc(r.player_key)+'">'+esc(r.player_name)+'</button><br><small class="muted">'+esc(r.igg_id)+'</small></td><td class="num '+(r.kill_failure_points>0?'bad':'good')+'">'+num(r.kill_failure_points)+'</td><td class="num">'+displayRate(memberRate(r,'kills'))+'</td><td class="num '+(r.hunt_failure_points>0?'bad':'good')+'">'+num(r.hunt_failure_points)+'</td><td class="num">'+displayRate(memberRate(r,'hunts'))+'</td><td>'+esc(r.current_member?'Guild Member':'Not in current Guild List')+'</td></tr>').join('')+'</tbody></table></div>'+(data.length?'':'<p class="muted">No matching members.</p>');enableSortTables($('failure-table'),'failures','Kill Failure Rate');};$('failure-filter').onchange=update;$('reliability-filter').onchange=update;$('failure-search').oninput=update;update();
+ const goals=new Set(['kills']);
+ $('view').innerHTML='<div class="panel"><h2>Failures</h2><div class="filters"><input id="failure-search" placeholder="'+(privileged?'Search name or IGG ID':'Search name')+'" aria-label="Search members"><select id="reliability-filter" aria-label="Reliability"><option value="">All reliability levels</option><option value="reliable">Reliable</option><option value="improvement">Needs improvement</option><option value="unreliable" selected>Unreliable</option><option value="insufficient">Insufficient data</option></select><div class="failure-goal-toggle" role="group" aria-label="Filter by goal"><button type="button" id="failure-kills" aria-pressed="true">Kills</button><button type="button" id="failure-hunts" aria-pressed="false">Hunts</button></div></div>'+rateLegend()+'<div id="failure-table"></div></div>';
+ $('reliability-filter').value='unreliable';
+ const update=()=>{
+  const data=filteredFailureRows(failureRows,$('reliability-filter').value,goals,$('failure-search').value,privileged);
+  $('failure-table').innerHTML='<div class="table-scroll"><table><thead><tr><th>Name</th><th class="num">Kill Failures</th><th class="num">Kill Failure Rate</th><th class="num">Hunt Failures</th><th class="num">Hunt Failure Rate</th></tr></thead><tbody>'+data.map(r=>'<tr><td><button class="player" data-player="'+esc(r.player_key)+'">'+esc(r.player_name)+'</button>'+(privileged?'<br><small class="muted">'+esc(r.igg_id)+'</small>':'')+'</td><td class="num '+(r.kill_failure_points>0?'bad':'good')+'">'+num(r.kill_failure_points)+'</td><td class="num">'+displayRate(memberRate(r,'kills'))+'</td><td class="num '+(r.hunt_failure_points>0?'bad':'good')+'">'+num(r.hunt_failure_points)+'</td><td class="num">'+displayRate(memberRate(r,'hunts'))+'</td></tr>').join('')+'</tbody></table></div>'+(data.length?'':'<p class="muted">No matching members.</p>');
+  const mode=goals.has('kills')?(goals.has('hunts')?'both':'kills'):'hunts';
+  enableSortTables($('failure-table'),'failures:'+mode,goals.has('kills')?'Kill Failure Rate':'Hunt Failure Rate');
+ };
+ for(const type of ['kills','hunts']){
+  $('failure-'+type).onclick=()=>{
+   if(goals.has(type)){
+    if(goals.size===1){goals.delete(type);goals.add(type==='kills'?'hunts':'kills');}
+    else goals.delete(type);
+   }else goals.add(type);
+   for(const g of ['kills','hunts'])$('failure-'+g).setAttribute('aria-pressed',String(goals.has(g)));
+   update();
+  };
+ }
+ $('reliability-filter').onchange=update;$('failure-search').oninput=update;update();
 }
 // Public leaderboard contains only kill statistics. Hunt / purchase rankings require a dashboard session.
 function rankingPanel(label,data,format,allTime=false){
