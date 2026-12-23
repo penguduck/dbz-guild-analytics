@@ -191,3 +191,7 @@ body {
 .failure-rate-legend { display:flex; flex-wrap:wrap; gap:8px 18px; font-size:12px; margin:12px 0; }
 .profile-rate-grid,.popup-rate-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
 @media (max-width:675px) { .profile-rate-grid .metric,.popup-rate-grid .metric { padding:12px; } .profile-rate-grid .metric strong,.popup-rate-grid .metric strong { font-size:23px; } }
+
+.account-action { display:inline-flex; align-items:center; justify-content:center; border:1px solid var(--line); background:var(--panel2); border-radius:8px; padding:10px 12px; font-weight:650; color:var(--accent); }
+.account-action:hover { border-color:var(--accent); }
+.header-actions { align-items:center; }
