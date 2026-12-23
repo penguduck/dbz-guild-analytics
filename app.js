@@ -447,6 +447,57 @@ function filteredFailureRows(source,level,goals,search='',owner=false){
  const order=selected.length===1&&selected[0]==='hunts'?['hunts','kills']:['kills','hunts'];
  return matching.sort((a,b)=>compareValue(memberRate(a,order[0]).rate,memberRate(b,order[0]).rate,false)||compareValue(memberRate(a,order[1]).rate,memberRate(b,order[1]).rate,false)||String(a.player_name||'').localeCompare(String(b.player_name||'')));
 }
+// Failure exports use the visible table (including any manually selected sort order).
+function failureRateCell(s){
+ const label=s.rate===null?'No evaluated goals':s.evaluated<2?'Insufficient data: fewer than two evaluated weeks':'';
+ const rateClass=rateColor(s.rate,s.evaluated),countColor=s.evaluated===0?'unknown':s.failures>0?'bad':'good';
+ return '<span class="'+rateClass+' failure-rate-value"'+exportValue(s.rate,'percent')+' data-failure-color="'+rateClass+'"'+(label?' title="'+esc(label)+'"':'')+'>'+pct(s.rate)+'</span>'+rateArrow(s)+'<br><small class="muted failure-rate-sample" data-failure-color="'+countColor+'">'+num(s.failures)+'/'+num(s.evaluated)+'</small>';
+}
+function visibleFailureTable(){
+ if(!hasDashboardAccess()||page!=='failures')throw Error('Admin access required.');
+ const source=$('failure-table')?.querySelector('table');
+ if(!source)throw Error('No failure table available.');
+ return source;
+}
+function failureExportName(){
+ const w=weeks.find(w=>String(w.id)===String(current));
+ return 'DBz_Failures_'+(w?.week_end||'report')+'.xlsx';
+}
+// Rebuild the five-column export from the three visible cells, retaining row order.
+const FAILURE_EXPORT_HEADERS=['Name','Kill Failures','Kill Failure Rate','Hunt Failures','Hunt Failure Rate'];
+function failureExportRecords(source){
+ const txt=node=>String(node?.innerText??node?.textContent??'').trim();
+ const goal=cell=>{
+  const rate=cell.querySelector('.failure-rate-value'),count=cell.querySelector('.failure-rate-sample');
+  if(!rate||!count)throw Error('Failure report is not ready.');
+  const raw=rate.dataset.exportValue;
+  return {count:txt(count),countColor:count.dataset.failureColor,rate:txt(rate),raw:raw!=null&&raw!==''&&Number.isFinite(Number(raw))?Number(raw):null,rateColor:rate.dataset.failureColor};
+ };
+ return Array.from(source.tBodies).flatMap(body=>Array.from(body.rows)).map(row=>({name:txt(row.cells[0].querySelector('.player')||row.cells[0]),kills:goal(row.cells[1]),hunts:goal(row.cells[2])}));
+}
+function failureExcelModel(source){
+ const text=(value,color='')=>({kind:'text',value,color});
+ const rate=g=>g.raw===null?text(g.rate,g.rateColor):{kind:'percent',value:g.raw/100,color:g.rateColor,percentDigits:(String(Math.round(g.raw*100)/100).split('.')[1]||'').length};
+ return {headers:FAILURE_EXPORT_HEADERS.slice(),rows:failureExportRecords(source).map(r=>[text(r.name),text(r.kills.count,r.kills.countColor),rate(r.kills),text(r.hunts.count,r.hunts.countColor),rate(r.hunts)])};
+}
+function exportFailureExcel(){
+ GuildExcel.download(failureExcelModel(visibleFailureTable()),failureExportName(),'Failures');
+}
+function failureClipboardText(source){
+ const data=failureExportRecords(source);
+ const w=weeks.find(w=>String(w.id)===String(current));
+ const clean=value=>String(value).replace(/[\r\n]+/g,' ');
+ return ['Failures'+(w?' · '+shortWeekLabel(w):'')+' ('+data.length+')',...data.map(r=>clean(r.name)+' — Kills: '+r.kills.count+' ('+r.kills.rate+') · Hunts: '+r.hunts.count+' ('+r.hunts.rate+')')].join('\n');
+}
+async function copyFailureReport(){
+ const value=failureClipboardText(visibleFailureTable());
+ try{
+  if(typeof navigator!=='undefined'&&navigator.clipboard?.writeText){await navigator.clipboard.writeText(value);notify('Copied for WhatsApp.');return;}
+ }catch{}
+ // Some mobile browsers block clipboard access. Offer a selectable text fallback.
+ const input=$('failure-copy-text'),dialog=$('failure-copy-dialog');input.value=value;dialog.showModal();input.focus();input.select();
+ try{if(document.execCommand?.('copy')){dialog.close();notify('Copied for WhatsApp.');}}catch{}
+}
 async function renderFailures(){
  const requestedRoute=typeof location!=='undefined'?location.hash:null;
  if(!hasDashboardAccess())throw Error('Dashboard sign-in required');
@@ -455,11 +506,16 @@ async function renderFailures(){
  if(page!=='failures')return;
  await prepareRateComparisons(failureRows);if(requestedRoute!==null&&location.hash!==requestedRoute){setTimeout(()=>run(render),0);return;}if(page!=='failures')return;
  const goals=new Set(['kills']);
- $('view').innerHTML='<div class="panel"><h2>Failures</h2><div class="filters"><input id="failure-search" placeholder="'+(privileged?'Search name or IGG ID':'Search name')+'" aria-label="Search members"><select id="reliability-filter" aria-label="Reliability"><option value="">All reliability levels</option><option value="reliable">Reliable</option><option value="improvement">Needs improvement</option><option value="unreliable" selected>Unreliable</option><option value="insufficient">Insufficient data</option></select><div class="failure-goal-toggle" role="group" aria-label="Filter by goal"><button type="button" id="failure-kills" aria-pressed="true">Kills</button><button type="button" id="failure-hunts" aria-pressed="false">Hunts</button></div></div>'+rateLegend()+'<div id="failure-table"></div></div>';
+ $('view').innerHTML='<div class="panel"><div class="table-heading failure-heading"><h2>Failures</h2><div class="actions failure-export-actions"><button type="button" id="failure-export" class="secondary export-button">Export Excel</button><button type="button" id="failure-copy" class="secondary export-button">Copy for WhatsApp</button></div></div><div class="filters"><input id="failure-search" placeholder="'+(privileged?'Search name or IGG ID':'Search name')+'" aria-label="Search members"><select id="reliability-filter" aria-label="Reliability"><option value="">All reliability levels</option><option value="reliable">Reliable</option><option value="improvement">Needs improvement</option><option value="unreliable" selected>Unreliable</option><option value="insufficient">Insufficient data</option></select><div class="failure-goal-toggle" role="group" aria-label="Filter by goal"><button type="button" id="failure-kills" aria-pressed="true">Kills</button><button type="button" id="failure-hunts" aria-pressed="false">Hunts</button></div></div>'+rateLegend()+'<p id="failure-count" class="muted failure-count" role="status" aria-live="polite"></p><div id="failure-table"></div><dialog id="failure-copy-dialog"><h2>Copy for WhatsApp</h2><label for="failure-copy-text">Select and copy the report</label><textarea id="failure-copy-text" readonly rows="10"></textarea><div class="actions"><button type="button" id="failure-copy-close">Close</button></div></dialog></div>';
+ $('failure-export').onclick=()=>run(exportFailureExcel);
+ $('failure-copy').onclick=()=>run(copyFailureReport);
+ $('failure-copy-close').onclick=()=>$('failure-copy-dialog').close();
  $('reliability-filter').value='unreliable';
  const update=()=>{
   const data=filteredFailureRows(failureRows,$('reliability-filter').value,goals,$('failure-search').value,privileged);
-  $('failure-table').innerHTML='<div class="table-scroll"><table><thead><tr><th>Name</th><th class="num">Kill Failures</th><th class="num">Kill Failure Rate</th><th class="num">Hunt Failures</th><th class="num">Hunt Failure Rate</th></tr></thead><tbody>'+data.map(r=>'<tr><td><button class="player" data-player="'+esc(r.player_key)+'">'+esc(r.player_name)+'</button>'+(privileged?'<br><small class="muted">'+esc(r.igg_id)+'</small>':'')+'</td><td class="num '+(r.kill_failure_points>0?'bad':'good')+'">'+num(r.kill_failure_points)+'</td><td class="num">'+displayRate(memberRate(r,'kills'))+'</td><td class="num '+(r.hunt_failure_points>0?'bad':'good')+'">'+num(r.hunt_failure_points)+'</td><td class="num">'+displayRate(memberRate(r,'hunts'))+'</td></tr>').join('')+'</tbody></table></div>'+(data.length?'':'<p class="muted">No matching members.</p>');
+  $('failure-count').textContent=data.length+' '+(data.length===1?'member':'members');
+  $('failure-export').disabled=!data.length;$('failure-copy').disabled=!data.length;
+  $('failure-table').innerHTML='<div class="table-scroll"><table class="failure-compact-table"><thead><tr><th>Name</th><th class="num">Kill Failure Rate</th><th class="num">Hunt Failure Rate</th></tr></thead><tbody>'+data.map(r=>'<tr><td><button class="player" data-player="'+esc(r.player_key)+'">'+esc(r.player_name)+'</button></td><td class="num">'+failureRateCell(memberRate(r,'kills'))+'</td><td class="num">'+failureRateCell(memberRate(r,'hunts'))+'</td></tr>').join('')+'</tbody></table></div>'+(data.length?'':'<p class="muted">No matching members.</p>');
   const mode=goals.has('kills')?(goals.has('hunts')?'both':'kills'):(goals.has('hunts')?'hunts':'either');
   enableSortTables($('failure-table'),'failures:'+mode,mode==='hunts'?'Hunt Failure Rate':'Kill Failure Rate');
  };

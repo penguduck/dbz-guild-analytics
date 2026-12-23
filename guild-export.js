@@ -54,7 +54,7 @@ const GuildExcel=(()=>{
   const formatId=code=>{let i=formats.indexOf(code);if(i<0){i=formats.length;formats.push(code);}return 164+i;};
   const literal=s=>'"'+String(s).replace(/["\r\n]/g,' ').slice(0,100)+'"';
   function style(cell,header=false){
-   let id=0;if(cell.kind==='number'||cell.kind==='percent'){let code=cell.kind==='percent'?'0.00%':'#,##0.##';if(cell.kind==='number'&&Number.isInteger(cell.value))code='#,##0';if(cell.prefix)code=literal(cell.prefix)+code;if(cell.note)code+=literal('  '+cell.note);id=formatId(code);}
+   let id=0;if(cell.kind==='number'||cell.kind==='percent'){let code=cell.kind==='percent'?(Number.isInteger(cell.percentDigits)&&cell.percentDigits>=0&&cell.percentDigits<=2?'0'+(cell.percentDigits?'.'+'0'.repeat(cell.percentDigits):'')+'%':'0.00%'):'#,##0.##';if(cell.kind==='number'&&Number.isInteger(cell.value))code='#,##0';if(cell.prefix)code=literal(cell.prefix)+code;if(cell.note)code+=literal('  '+cell.note);id=formatId(code);}
    const font=header?1:colors[cell.color]?Object.keys(colors).indexOf(cell.color)+2:0,fill=header?2:0;
    const key=[id,font,fill].join(':');if(!styleMap.has(key)){styleMap.set(key,styles.length);styles.push({id,font,fill});}return styleMap.get(key);
   }

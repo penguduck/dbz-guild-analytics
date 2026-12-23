@@ -349,3 +349,20 @@ th[aria-sort=descending]::after{content:" ↓";color:var(--accent);font-weight:8
 @media(max-width:675px){.failure-goal-toggle{width:100%}.failure-goal-toggle button{flex:1;min-height:44px}}
 
 .admin-unlock-until{display:block;margin-top:6px}
+
+.failure-heading{flex-wrap:wrap}
+.failure-export-actions{display:flex;gap:8px;flex-wrap:wrap}
+.failure-count{font-weight:650;margin:10px 0}
+#failure-copy-text{display:block;width:100%;margin:12px 0;min-height:180px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--text);font:inherit;resize:vertical}
+@media(max-width:675px){.failure-export-actions{width:100%}.failure-export-actions button{flex:1;min-height:44px}}
+
+/* Only the public popup begins immediately with the profile-rate-grid. */
+#profile-body > .profile-rate-grid:first-child{margin-top:16px}
+.failure-compact-table .failure-rate-sample{display:inline-block;margin-top:3px}
+.failure-compact-table th:first-child,.failure-compact-table td:first-child{width:44%}
+@media(max-width:675px){
+ .table-scroll > .failure-compact-table{min-width:0;width:100%;table-layout:fixed}
+ .failure-compact-table th,.failure-compact-table td{padding:9px 7px;white-space:normal;overflow-wrap:anywhere}
+ .failure-compact-table th:first-child,.failure-compact-table td:first-child{width:40%;min-width:0}
+ .failure-compact-table td:first-child .player{white-space:normal;overflow-wrap:anywhere}
+}
