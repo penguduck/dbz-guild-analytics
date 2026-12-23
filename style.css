@@ -265,12 +265,27 @@ th[aria-sort=descending]::after{content:" ↓";color:var(--accent);font-weight:8
 .sidebar-action-icon{flex:0 0 18px;font-size:19px;line-height:1;text-align:center}
 .sidebar-actions #account-role{display:none}
 @media (max-width:675px){
- .sidebar{overflow:visible}
- .sidebar-bottom{padding-top:8px;margin-top:0;gap:0}
- .sidebar-actions{display:flex;justify-content:flex-end;align-items:center;gap:7px;flex-wrap:nowrap}
- .sidebar-actions #account-role{display:inline-block;margin-right:auto}
- .sidebar-actions > a,.sidebar-actions > #account-signout{width:auto;margin-right:auto;min-height:44px;padding:8px 12px;white-space:nowrap}
+ .sidebar{overflow:visible;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"brand controls" "pages pages";align-items:center;gap:10px 8px}
+ .sidebar .brand{grid-area:brand;min-width:0;margin:0;gap:8px;font-size:13px;line-height:1.2}
+ .sidebar .brand .logo{width:36px;height:36px;flex:0 0 36px;border-radius:9px;font-size:17px}
+ .sidebar .brand > span:last-child{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .sidebar .brand small{font-size:10px;margin-top:3px}
+ .sidebar-bottom{grid-area:controls;padding:0;margin:0;gap:0}
+ .sidebar nav{grid-area:pages;min-width:0}
+ .sidebar-actions{display:flex;justify-content:flex-end;align-items:center;gap:6px;flex-wrap:nowrap}
+ .sidebar-actions #account-role{display:none}
+ .sidebar-actions > a,.sidebar-actions > #account-signout{width:auto;margin:0;min-height:44px;padding:8px 10px;white-space:nowrap;font-size:12px}
+ .sidebar-actions > a .sidebar-action-icon,.sidebar-actions > #account-signout .sidebar-action-icon{display:none}
  .sidebar-actions > #theme,.sidebar-actions > #refresh{width:44px;min-width:44px;height:44px;min-height:44px;padding:0;justify-content:center;flex:0 0 44px}
  .sidebar-actions .nav-action-label{display:none}
  .sidebar-actions > #theme .sidebar-action-icon,.sidebar-actions > #refresh .sidebar-action-icon{flex:0 0 auto;font-size:21px}
+}
+
+@media (min-width:540px) and (max-width:675px){
+ .sidebar-actions #account-role{display:inline-block}
+}
+@media (max-width:350px){
+ .sidebar-actions > a,.sidebar-actions > #account-signout{width:44px;min-width:44px;height:44px;padding:0;justify-content:center;flex:0 0 44px}
+ .sidebar-actions > a .sidebar-action-icon,.sidebar-actions > #account-signout .sidebar-action-icon{display:inline-block;flex:0 0 auto;font-size:21px}
+ .sidebar-actions .account-action-label{display:none}
 }
