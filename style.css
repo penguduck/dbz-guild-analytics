@@ -366,3 +366,14 @@ th[aria-sort=descending]::after{content:" ↓";color:var(--accent);font-weight:8
  .failure-compact-table th:first-child,.failure-compact-table td:first-child{width:40%;min-width:0}
  .failure-compact-table td:first-child .player{white-space:normal;overflow-wrap:anywhere}
 }
+
+/* v1.40 publication details and review */
+#publication-info:not([hidden]){display:block;margin-top:.4rem;font-size:.8rem}
+#refresh[hidden]{display:none!important}
+.publication-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;margin:1rem 0}
+.publication-metrics>div{border:1px solid var(--line);border-radius:10px;padding:.7rem;min-width:0}
+.publication-metrics dt{font-size:.8rem;opacity:.8}
+.publication-metrics dd{margin:.25rem 0 0;font-size:1.35rem;font-weight:700;font-variant-numeric:tabular-nums}
+#publication-dialog{width:min(95vw,520px)}
+#publication-dialog .actions{justify-content:flex-end;margin-top:1rem}
+.failure-export-bottom{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:.5rem;margin-top:1rem}
