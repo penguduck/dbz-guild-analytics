@@ -310,3 +310,33 @@ th[aria-sort=descending]::after{content:" ↓";color:var(--accent);font-weight:8
  .simple-failure-cell{min-width:66px;font-size:11px;padding:5px 6px}
 }
 .simple-rate-note{display:block;font-size:10px;font-weight:400;line-height:1.2}
+
+/* v1.34: optional remembered player, compact reports and collapsible owner forms. */
+.page-heading{display:flex;align-items:center;gap:12px;min-width:0}
+.page-heading h1{margin:0;overflow-wrap:anywhere}
+#page-star:empty,#profile-star:empty{display:none}
+.remember-player{display:inline-grid;place-items:center;min-width:42px;width:42px;height:42px;padding:0;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--muted);font-size:26px;line-height:1;cursor:pointer}
+.remember-player.remembered{color:var(--yellow);border-color:var(--yellow)}
+.remember-player:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.my-player-card{border-color:var(--accent);max-width:680px}
+.my-player-card h2{margin:0;font-size:17px}
+.my-player-name{font-size:20px;font-weight:750}
+.my-player-card .member-card-stats{margin-top:12px}
+.admin-details>summary{cursor:pointer;font-size:18px;font-weight:700;color:var(--text);padding:3px 0}
+.admin-details[open]>summary{margin-bottom:16px}
+.admin-details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.report-table.report-simple{table-layout:auto;min-width:560px}
+.report-simple th:first-child,.report-simple td:first-child{min-width:125px;max-width:210px;white-space:normal;overflow-wrap:anywhere}
+.report-simple th{white-space:normal}
+@media(max-width:675px){
+ .report-table.report-simple{min-width:510px}
+ .report-simple td,.report-simple th{padding:9px 10px}
+ .table-scroll th.sticky-name,.table-scroll td.sticky-name{position:sticky;left:0;max-width:140px;min-width:105px;white-space:normal;overflow-wrap:anywhere;box-shadow:2px 0 0 var(--line)}
+ .table-scroll td.sticky-name{z-index:1;background:var(--panel)}
+ .table-scroll tbody tr:nth-child(even) td.sticky-name{background:var(--table-stripe)}
+ .table-scroll tbody tr:hover td.sticky-name{background:var(--table-hover)}
+ .table-scroll thead th.sticky-name{z-index:4;background:var(--table-head)}
+ .table-scroll td.sticky-name .player{white-space:normal;overflow-wrap:anywhere}
+ .admin-details>summary{font-size:16px}
+ .remember-player{width:38px;min-width:38px;height:38px;font-size:24px}
+}
